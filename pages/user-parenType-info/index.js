@@ -793,7 +793,6 @@ Processado por programaválido FE/440/AGT/2026
 Este documento nao serve de fatura
 IVA Regime Simplificado
 Utilizador: ${that.data.operator_name}
-
 --------------------------------
 *Obrigado e volte sempre!*
 

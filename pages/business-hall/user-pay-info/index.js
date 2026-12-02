@@ -874,7 +874,6 @@ Processado por programaválido FE/440/AGT/2026
 Este documento nao serve de fatura
 IVA Regime Simplificado
 Utilizador: ${that.data.operator_name}
-
 --------------------------------
 *Obrigado e volte sempre!*
 
@@ -1095,11 +1094,8 @@ ${res.data.cancel_invoice_number}
 VALOR:  ${datainfo.total_money} Kz
 IVA(0%) M04
 ${date.time}
---------------------------------
-Emitido por: Shufeng Wang
-Gestor Comercial
-Assinatura: ______________
-    
+Water manager
+Processado por programaválido FE/440/AGT/2026
 --------------------------------
   *Obrigado e volte sempre!*
     
@@ -1134,11 +1130,8 @@ Motivo: ${valueinfo.text}
 Nº do Recibo          Data
 ${res.data.cancel_receipt_number}    ${date.time}
 Total:  ${datainfo.total_money} Kz
---------------------------------
-Emitido por: Shufeng Wang
-Gestor Comercial
-Assinatura: ______________
-    
+Water manager
+Processado por programaválido FE/440/AGT/2026
 --------------------------------
   *Obrigado e volte sempre!*
     
