@@ -567,6 +567,7 @@ Factura Automatica`,
     let p_d = {
       id: that.data.pay_log_id,
     }
+    console.log('开始打印 类型:',print_type)
     // 发票
     if (print_type == 'invoiceInfo'){
       p_d.tyep = 2;  // 1:收据编码 2:发票编码 3:取消收据编码 4:取消发票编码
@@ -584,7 +585,7 @@ Factura Automatica`,
         if (print_type == 'invoiceInfo') {
           that.setData({
             invoiceInfo_number: `
-Ref. Recibo: ${res.data.invoice_number}
+Factura/Recibo N°: ${res.data.invoice_number?res.data.invoice_number: '-'}
 `,
           })
           info = [
@@ -613,9 +614,10 @@ Ref. Recibo: ${res.data.invoice_number}
         }
         //  收据
         if (print_type == 'receiptInfo') {
+        console.log('开始打印，收据...')
           that.setData({
             receiptInfo_number: `
-Ref. Recibo: ${res.data.receipt_number}
+Recibo N°: ${res.data.receipt_number?res.data.receipt_number: '-'}
 `,
           })
           info = [
@@ -741,7 +743,7 @@ Comunicação de Roturas941648999
 Email info.epasksagmail.com
         `,
         invoiceInfo_invoice_code: `
-Factura/Recibo N° ${that.data.invoice_code}
+N° ${that.data.invoice_code}
 `,
         invoiceInfo_CustomerData: `
 Dados do Cliente 
@@ -791,7 +793,7 @@ ${date.time}
 Empresa Publica de Aguas e Saneamento do Cuanza Su7Sul Sul EP
 Avenida 14 de Abril. N° 15-zona 1 Sumbe- Cuanza-Sul
 NIF: 5601022917
-Recibo N° ${that.data.invoice_code}
+N° ${that.data.invoice_code}
 ORIGINAL
 Nome: ${userBluetoolthInfoData.water_meter.wm_name}
 Contribuinte: ${userBluetoolthInfoData.water_meter.user_card}
