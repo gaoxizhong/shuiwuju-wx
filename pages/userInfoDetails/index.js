@@ -404,8 +404,10 @@ limite de pagamento: ${selectPrintInfo.created_at}`;
       let printInfo_valores =`
 Saldo
 ${userBluetoolthInfoData.water_meter.user_bal} KZ
-Water manager`; 
+`;
+      // 底部说明：正常字号，不加粗
       let printInfo_time =`
+Water manager
 Processado por programaválido FE/440/AGT/2026
 ${date_time}
 
@@ -627,7 +629,6 @@ Ref. Recibo: ${res.data.receipt_number}
         ...arrEncoderCopy(that.data.printInfo_title),
         ...blueToolth.printCommand.ct_zc,
         ...arrEncoderCopy(that.data.printInfo_title_1),
-        ...blueToolth.printCommand.ct,
         ...arrEncoderCopy(that.data.printInfo_Comsumidor),
         ...blueToolth.printCommand.ct_zc,
         ...blueToolth.printCommand.left,
@@ -641,12 +642,10 @@ Ref. Recibo: ${res.data.receipt_number}
         ...blueToolth.printCommand.left,
         ...arrEncoderCopy(that.data.printInfo_facturacao_info),
         ...blueToolth.printCommand.center,
-        ...blueToolth.printCommand.ct,
         ...arrEncoderCopy(that.data.printInfo_TOTAL),
         ...blueToolth.printCommand.ct_zc,
         ...blueToolth.printCommand.center,
         ...arrEncoderCopy(that.data.pagamento_pagamento),
-        ...blueToolth.printCommand.ct,
         ...arrEncoderCopy(that.data.printInfo_valores),
         ...blueToolth.printCommand.ct_zc,
         ...blueToolth.printCommand.center,

@@ -11,6 +11,9 @@ const {
   runAfterBluetoothGate,
 } = require('./../../utils/printBluetoothGate')
 const {
+  fetchAgtCustomerTaxId,
+} = require('./../../utils/agtCustomerTaxId')
+const {
   wxAsyncApi,
   fmoney,
   parseMoneyNumber,
@@ -22,6 +25,7 @@ const {
   extractAgtRequestId,
   getAgtErrorDescription,
   isAgtRegistarUnauthorized,
+  isAgtFtSkipped,
 } = require('./../../utils/util')
 const {
   new_payWater,
@@ -97,10 +101,7 @@ Page({
     },
     printInfo: '', // 缴费单信息打印内容
     is_Printreturn: true,
-    is_Invoicereturn: true,
     otherInvoices: lang.otherInvoices,
-    invoiceIssued: false,
-    invoiceStatusText: '',
     pay_log_id: '',
     agt_document_no: '', // AGT 返回 document_no，打印小票发票号
     agt_request_id: '',
@@ -123,17 +124,14 @@ Page({
     this.setData({ pendingPrintFlow: '' })
     if (flow === 'submit_ftfr') {
       if (this.data.pay_log_id) {
-        this.issueAgtInvoiceAfterPay(this.data.pay_log_id)
+        if (isAgtFtSkipped(this.data.payDocType)) {
+          // 临时测试：FT 不走 AGT，收款后直接本地打印
+          this.blueToothPrint()
+        } else {
+          this.issueAgtInvoiceAfterPay(this.data.pay_log_id)
+        }
       } else {
         this.submitFtFrPay()
-      }
-      return
-    }
-    if (flow === 'agt_ft_invoice') {
-      if (this.data.invoiceIssued) {
-        this.blueToothPrint()
-      } else {
-        this.issueAgtInvoiceThenPrint()
       }
       return
     }
@@ -227,8 +225,6 @@ Page({
       agt_request_id: agtReqFromForm,
       agt_validation_done: false,
       agt_invoice_retryable: false,
-      invoiceIssued: this.getInvoiceStatus(form).invoiceIssued,
-      invoiceStatusText: this.getInvoiceStatus(form).invoiceStatusText,
     })
     // 拉取总欠款；待支付时同时加载支付方式
     this.loadPayWayList(form.wm_no, status === 'pay' || status === 'bank_pay')
@@ -297,19 +293,6 @@ Page({
       })
     })
   },
-  getInvoiceStatus(form) {
-    const userLang = lang.userWaterInfo
-    const code = form.bill_invoice_code
-      || form.invoice_code
-      || form.agt_document_no
-      || form.agt_invoice_no
-      || ''
-    const invoiceIssued = !!(code || form.invoice_status == 2)
-    return {
-      invoiceIssued,
-      invoiceStatusText: invoiceIssued ? userLang.invoice_opened : userLang.invoice_not_open,
-    }
-  },
   /**
    * 从 tr_issue_agt_invoice 成功返回中解析发票号 / request_id
    * 典型结构：data.document_no / data.submission.document_no
@@ -353,45 +336,45 @@ Page({
     return this.parseAgtInvoiceResult(agtInner).document_no
   },
   /**
-   * customer_tax_id：测试阶段固定 999999999
+   * customer_tax_id：入参 > 水表 NIF(user_card) > 999999999 占位
    * company_name 可选：默认用水表户名
    */
-  resolveAgtCustomerTaxId(meter, explicitTaxId) {
-    // TODO: 测试通过后恢复优先级：入参 > water_meter.nif/user_card > 999999999
-    return '999999999'
-  },
   resolveAgtCompanyName(meter, explicitName) {
     if (explicitName) return String(explicitName)
     return (meter && (meter.wm_name || meter.user_name)) || ''
   },
   buildAgtInvoiceParams(documentType, sourceId, options) {
     const form = this.data.form || {}
-    const meter = form.meter || form.water_meter || {}
+    const meter = form.meter || form.water_meter || form
     const opts = options || {}
     // 收款后：source_id = 支付接口返回 data.data.id（缴费单支付记录ID）
     // 未收款开票：仍用催缴单 up_id
     const paymentId = sourceId || this.data.pay_log_id || form.up_id || form.id
-    const params = {
-      document_type: documentType || 'FT',
-      // 状态查询改由前端 tr_obter_agt_estado（测试：60s 轮询至 V/I）
-      poll: 0,
-      poll_times: 0,
-      poll_interval: 3,
-      source_type: 'user_pay_log',
-      source_id: paymentId,
-      customer_tax_id: this.resolveAgtCustomerTaxId(
-        meter,
-        opts.customer_tax_id || form.customer_tax_id || form.nif || form.user_card
-      ),
-    }
     const companyName = this.resolveAgtCompanyName(
       meter,
       opts.company_name || form.company_name || form.wm_name
     )
-    if (companyName) {
-      params.company_name = companyName
-    }
-    return params
+    // customer_tax_id：取水表用户信息里的 NIF；本地取不到则按 wm_no 拉取
+    return fetchAgtCustomerTaxId({
+      wm_no: form.wm_no,
+      meter,
+      explicitTaxId: opts.customer_tax_id || form.customer_tax_id || form.nif,
+    }).then((customerTaxId) => {
+      const params = {
+        document_type: documentType || 'FT',
+        // 状态查询改由前端 tr_obter_agt_estado（测试：60s 轮询至 V/I）
+        poll: 0,
+        poll_times: 0,
+        poll_interval: 3,
+        source_type: 'user_pay_log',
+        source_id: paymentId,
+        customer_tax_id: customerTaxId,
+      }
+      if (companyName) {
+        params.company_name = companyName
+      }
+      return params
+    })
   },
   /** 每次开票/查询后持久化 request_id、发票号（失败也可重试 obter） */
   persistAgtIssueMeta({ requestId, documentNo, validated }) {
@@ -413,7 +396,6 @@ Page({
     if (validated) {
       form.invoice_status = 2
     }
-    const invoiceInfo = this.getInvoiceStatus(form)
     const validationDone = validated === true
     const retryable = !validationDone && !!(req || doc || this.data.pay_log_id)
     this.setData({
@@ -422,10 +404,6 @@ Page({
       agt_request_id: req,
       agt_validation_done: validationDone ? true : this.data.agt_validation_done,
       agt_invoice_retryable: retryable,
-      invoiceIssued: validationDone ? invoiceInfo.invoiceIssued : this.data.invoiceIssued,
-      invoiceStatusText: validationDone
-        ? invoiceInfo.invoiceStatusText
-        : this.data.invoiceStatusText,
     })
   },
 
@@ -533,7 +511,8 @@ Page({
       }
 
       const res = finalRes || issueRes
-      if (isAgtValidationPending(res)) {
+      const agtHints = { documentNo, requestId }
+      if (isAgtValidationPending(res, agtHints)) {
         that.setData({ agt_invoice_retryable: true })
         if (documentNo) {
           wx.showModal({
@@ -559,27 +538,45 @@ Page({
       that.setData({
         agt_invoice_retryable: !!(requestId || documentNo || paymentId),
       })
+      // 已拿到 AGT 票号时不强制拦死：失败弹窗也提供「仍打印」出口
+      if (documentNo) {
+        wx.showModal({
+          title: otherInvoices.agtIssueFail,
+          content: `${otherInvoices.agtFailPrintAnyway || otherInvoices.agtPendingPrintConfirm}\n${otherInvoices.agtInvoiceNo}: ${documentNo}`,
+          showCancel: true,
+          confirmText: lang.dialog.confirmText,
+          cancelText: otherInvoices.printAnywayBtn || otherInvoices.printAnyway,
+          success: (r) => {
+            if (r.cancel) {
+              doPrint(documentNo)
+            } else {
+              finishFail()
+            }
+          },
+        })
+        return
+      }
       that.showAgtIssueFailToast(res)
       finishFail()
     }
 
     const startNewIssue = () => {
-      issueAgtInvoiceThenQueryEstado(
-        that.buildAgtInvoiceParams(documentType, paymentId)
-      ).then(({ issueRes, finalRes, request_id }) => {
-        wx.hideLoading()
-        handleAgtOutcome({ issueRes, finalRes, request_id })
-      }).catch((err) => {
-        wx.hideLoading()
-        const req = extractAgtRequestId(err) || that.data.agt_request_id
-        const doc = mergeAgtDocumentNo(err, null)
-        if (req || doc) {
-          that.persistAgtIssueMeta({ requestId: req, documentNo: doc, validated: false })
-          that.setData({ agt_invoice_retryable: true })
-        }
-        that.showAgtIssueFailToast(err)
-        finishFail()
-      })
+      that.buildAgtInvoiceParams(documentType, paymentId)
+        .then((params) => issueAgtInvoiceThenQueryEstado(params))
+        .then(({ issueRes, finalRes, request_id }) => {
+          wx.hideLoading()
+          handleAgtOutcome({ issueRes, finalRes, request_id })
+        }).catch((err) => {
+          wx.hideLoading()
+          const req = extractAgtRequestId(err) || that.data.agt_request_id
+          const doc = mergeAgtDocumentNo(err, null)
+          if (req || doc) {
+            that.persistAgtIssueMeta({ requestId: req, documentNo: doc, validated: false })
+            that.setData({ agt_invoice_retryable: true })
+          }
+          that.showAgtIssueFailToast(err)
+          finishFail()
+        })
     }
 
     wx.showLoading({
@@ -627,18 +624,6 @@ Page({
 
     startNewIssue()
   },
-  handleInvoiceAction() {
-    if (!this.data.is_Invoicereturn) {
-      return
-    }
-    runAfterBluetoothGate(this, 'agt_ft_invoice', () => {
-      if (this.data.invoiceIssued) {
-        this.blueToothPrint()
-        return
-      }
-      this.issueAgtInvoiceThenPrint()
-    })
-  },
   // 必须以 AGT 校验通过（validation_status/documentStatus = V）才算开票成功并打印
   isAgtIssueSuccess(res) {
     return isAgtValidationPassed(res)
@@ -668,26 +653,6 @@ Page({
       title,
       icon: 'none',
       duration: 3000,
-    })
-  },
-  issueAgtInvoiceThenPrint() {
-    const that = this
-    const otherInvoices = that.data.otherInvoices
-    const paymentId = that.data.form.up_id || that.data.form.id
-    if (!paymentId) {
-      wx.showToast({
-        title: otherInvoices.noDemandNoteId,
-        icon: 'none',
-      })
-      return
-    }
-    that.setData({ is_Invoicereturn: false })
-    that.runAgtInvoiceFlow({
-      documentType: 'FT',
-      paymentId,
-      onUnlock: () => {
-        that.setData({ is_Invoicereturn: true })
-      },
     })
   },
   handleDate(value) {
@@ -878,6 +843,11 @@ Page({
         ftFrDisabled: true,
         agt_validation_done: false,
       })
+      if (isAgtFtSkipped(that.data.payDocType)) {
+        // 临时测试：FT 不走 AGT，收款后直接本地打印（票号回落本地 order_no）
+        that.blueToothPrint()
+        return
+      }
       that.issueAgtInvoiceAfterPay(pay_log_id)
     }).catch((res) => {
       that.setData({
@@ -1077,8 +1047,10 @@ TOTAL A PAGAR  ${userBluetoolthInfoData.user_payment[0]?userBluetoolthInfoData.u
       let printInfo_valores =`
 Saldo
 ${userBluetoolthInfoData.water_meter.user_bal} KZ
-Water manager`; 
+`;
+      // 底部说明：正常字号，不加粗
       let printInfo_time =`
+Water manager
 Processado por programaválido FE/440/AGT/2026
 ${date.time}
 
@@ -1147,7 +1119,6 @@ ${date.time}
       ...arrEncoderCopy(that.data.printInfo_title),
       ...blueToolth.printCommand.ct_zc,
       ...arrEncoderCopy(that.data.printInfo_title_1),
-      ...blueToolth.printCommand.ct,
       ...arrEncoderCopy(that.data.printInfo_Comsumidor),
       ...blueToolth.printCommand.ct_zc,
       ...blueToolth.printCommand.left,
@@ -1161,7 +1132,6 @@ ${date.time}
       ...blueToolth.printCommand.left,
       ...arrEncoderCopy(that.data.printInfo_facturacao_info),
       ...blueToolth.printCommand.center,
-      ...blueToolth.printCommand.ct,
       ...arrEncoderCopy(that.data.printInfo_TOTAL),
       ...arrEncoderCopy(that.data.printInfo_valores),
       ...blueToolth.printCommand.ct_zc,

@@ -210,7 +210,23 @@ Page({
   goToFecho(){
   
   },
-  pollObterUntilRedInk(userPayLogId, payLogItem, maxTimes, intervalSec) {
+  // 从冲红提交响应里取 NC 单号（证明 AGT 已受理）
+  extractNcDocumentNo(ncRes) {
+    if (!ncRes) return ''
+    const root = ncRes.data || ncRes
+    const inner = root.data || root
+    const pick = (v) => (v == null ? '' : String(v).trim())
+    return pick(
+      inner.document_no
+      || inner.documentNo
+      || inner.invoice_no
+      || (inner.submission && (inner.submission.document_no || inner.submission.documentNo))
+      || (inner.business && inner.business.document_no)
+      || (inner.cancel_invoice_number)
+      || ''
+    )
+  },
+  pollObterUntilRedInk(userPayLogId, payLogItem, maxTimes, intervalSec, ncDocNo) {
     const times = maxTimes != null ? maxTimes : 5
     const interval = (intervalSec != null ? intervalSec : 3) * 1000
     let count = 0
@@ -221,14 +237,19 @@ Page({
       }).then((estadoRes) => {
         count += 1
         if (isAgtPayLogRedInkDone(payLogItem, estadoRes)) {
-          return estadoRes
+          return { done: true, estadoRes, ncDocNo: ncDocNo || '' }
         }
         if (count >= times) {
-          return Promise.reject({ desc: lang.otherInvoices.agtDeleteNcFail })
+          // 冲红已提交但状态未确认：不再硬性失败，交给上层询问用户
+          return { done: false, estadoRes, ncDocNo: ncDocNo || '' }
         }
         return new Promise((resolve) => {
           setTimeout(resolve, interval)
         }).then(() => run())
+      }).catch((err) => {
+        // 状态查询接口失败：保留 NC 单号，交由上层决定，不再永久卡死
+        console.log('冲红状态查询失败', err)
+        return { done: false, estadoRes: null, ncDocNo: ncDocNo || '', queryFailed: true }
       })
     }
     return run()
@@ -241,7 +262,56 @@ Page({
       poll: 1,
       poll_times: 5,
       poll_interval: 3,
-    }).then(() => this.pollObterUntilRedInk(item.id, item, 5, 3))
+    }).then((ncRes) => {
+      const ncDocNo = this.extractNcDocumentNo(ncRes) || (item && item.cancel_invoice_number) || ''
+      return this.pollObterUntilRedInk(item.id, item, 5, 3, ncDocNo)
+    }).catch((err) => {
+      // 冲红提交失败（如 AGT 返回「校验无效」）：不卡死删除流程，
+      // 交由上层询问是否仍删除本地记录
+      console.log('冲红提交失败', err)
+      return { done: false, estadoRes: null, ncDocNo: '', ncFailed: true, error: err }
+    })
+  },
+
+  // 冲红未完成（提交失败或状态未确认）：询问是否仍删除本地记录
+  confirmNcUnconfirmed(ncResult, item) {
+    const oi = lang.otherInvoices
+    const ncDocNo = (ncResult && ncResult.ncDocNo) || (item && item.cancel_invoice_number) || ''
+    const dialog = (getApp().globalData.lang || {}).dialog || {}
+    const failed = !!(ncResult && ncResult.ncFailed)
+    const errDesc = failed
+      ? String((ncResult.error && (ncResult.error.desc || ncResult.error.msg)) || '').slice(0, 60)
+      : ''
+    const title = failed
+      ? (oi.agtDeleteNcInvalidTitle || oi.agtDeleteNcFail)
+      : (oi.agtDeleteNcUnconfirmedTitle || oi.agtDeleteNcFail)
+    const body = failed
+      ? (oi.agtDeleteNcInvalid || oi.agtDeleteNcUnconfirmed)
+      : (oi.agtDeleteNcUnconfirmed || '')
+    const content = `${body}`
+      + (errDesc ? `\n${errDesc}` : '')
+      + (ncDocNo ? `\n${oi.agtInvoiceNo}: ${ncDocNo}` : '')
+    return new Promise((resolve, reject) => {
+      wx.showModal({
+        title,
+        content,
+        showCancel: true,
+        confirmText: failed
+          ? (oi.agtDeleteNcStillDelete || dialog.confirmText || 'Ok')
+          : (dialog.confirmText || 'Ok'),
+        cancelText: dialog.cancelText || 'Cancel',
+        success: (r) => {
+          if (r.confirm) {
+            resolve(ncResult)
+            return
+          }
+          reject({ skipReset: true, desc: oi.agtDeleteNcUnconfirmedKeep })
+        },
+        fail: () => {
+          reject({ skipReset: true })
+        },
+      })
+    })
   },
 
   removePayLogFromList(index) {
@@ -276,6 +346,10 @@ Page({
       user_pay_log_id: item.id,
       item,
       defaultType: 'FT',
+    }).catch((err) => {
+      // 门禁查询失败：状态未知，不能贸然删除，提示稍后重试
+      console.log('删除门禁查询 AGT 状态失败', err)
+      throw { desc: oi.agtDeleteNcQueryFail || oi.agtDeleteNcFail }
     }).then((estadoRes) => {
       const gate = resolveAgtPayLogDeleteGate(item, estadoRes)
       if (gate === 'forbid_issuing') {
@@ -292,7 +366,14 @@ Page({
           title: oi.agtDeleteNcLoading,
           mask: true,
         })
-        return that.issueNcForPayLog(item, comment)
+        return that.issueNcForPayLog(item, comment).then((ncResult) => {
+          // 冲红已完成 → 继续删除
+          if (ncResult && ncResult.done) {
+            return ncResult
+          }
+          // 冲红已提交但状态未确认 → 询问是否仍继续删除
+          return that.confirmNcUnconfirmed(ncResult, item)
+        })
       }
       return estadoRes
     }).then(() => that.delPayLogRecord(item)).then((res) => {
@@ -305,7 +386,14 @@ Page({
       }
     }).catch((e) => {
       wx.hideLoading()
-      if (!e || !e.skipReset) {
+      const desc = (e && e.desc) || ''
+      if (desc && desc !== oi.agtDeleteNcFail) {
+        wx.showToast({
+          title: desc,
+          icon: 'none',
+          duration: 3000,
+        })
+      } else if (!e || !e.skipReset) {
         wx.showToast({
           title: (e && e.desc) || oi.agtDeleteNcFail,
           icon: 'none',

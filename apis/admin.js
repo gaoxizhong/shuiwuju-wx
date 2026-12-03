@@ -103,7 +103,7 @@ export const deletePayDemandNote = (data) => {
  *
  * @param {Object} data 请求体
  * @param {string} data.document_type  AGT 票据类型（必填）
- *   - FT  发票（抄表缴费单先开票后收款，见 quick-factura / user-water-info）
+ *   - FT  发票（抄表缴费单先开票后收款，见 user-water-info）
  *   - FR  发票/收据（其他收费收款后开票，见 user-parenType-info）
  *   - FA  预付款发票
  *   - RG  收据
@@ -133,7 +133,7 @@ export const deletePayDemandNote = (data) => {
  *   schema_version: '2.0',
  * })
  *
- * @example 其他收费开 FT（quick-factura 其他发票 Tab）
+ * @example 其他收费开 FT（user-water-info / user-total-info 收款后开票）
  * issueAgtInvoice({ document_type: 'FT', poll: 1, poll_times: 5, poll_interval: 3, source_type: 'user_pay_demand_note', source_id: 456, customer_tax_id: '5601022917', schema_version: '2.0' })
  *
  * @example 收款后开 FR（user-parenType-info，亦可仅传 demand_note_id）
@@ -305,6 +305,16 @@ export const issueAgtInvoiceThenQueryEstado = (issueData, options) => {
           }
         }
         return delayMs(pollIntervalMs).then(() => runQuery())
+      }).catch((err) => {
+        // 查询接口本身失败（网络/5xx）：不丢开票返回，交给页面按「已登记票号」处理
+        console.log('obterAgtEstado 查询失败，保留开票结果', err)
+        return {
+          issueRes,
+          estadoRes: null,
+          finalRes: issueRes,
+          request_id: requestId,
+          query_failed: true,
+        }
       })
     }
     return runQuery()

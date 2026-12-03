@@ -516,6 +516,9 @@ TOTAL A PAGAR  ${userBluetoolthInfoData.user_payment[0]?userBluetoolthInfoData.u
         printInfo_valores:`
 Saldo
 ${userBluetoolthInfoData.water_meter.user_bal} KZ
+`,
+        // 底部说明：正常字号，不加粗
+        printInfo_footer:`
 Water manager
 Processado por programaválido FE/440/AGT/2026
 `,
@@ -596,7 +599,6 @@ ${date.time}
       ...arrEncoderCopy(that.data.printInfo_title),
       ...blueToolth.printCommand.ct_zc,
       ...arrEncoderCopy(that.data.printInfo_title_1),
-      ...blueToolth.printCommand.ct,
       ...arrEncoderCopy(that.data.printInfo_Comsumidor),
       ...blueToolth.printCommand.ct_zc,
       ...blueToolth.printCommand.left,
@@ -614,11 +616,11 @@ ${date.time}
       ...blueToolth.printCommand.left,
       ...arrEncoderCopy(that.data.printInfo_facturacao_info),
       ...blueToolth.printCommand.center,
-      ...blueToolth.printCommand.ct,
       ...arrEncoderCopy(that.data.printInfo_TOTAL),
       ...arrEncoderCopy(that.data.printInfo_valores),
       ...blueToolth.printCommand.ct_zc,
       ...blueToolth.printCommand.center,
+      ...arrEncoderCopy(that.data.printInfo_footer),
       ...arrEncoderCopy(that.data.printInfo_time),
       ...blueToolth.printCommand.enter
     ]

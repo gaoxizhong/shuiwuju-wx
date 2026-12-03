@@ -10,6 +10,9 @@ const {
   getStoredConnectDevice,
   runAfterBluetoothGate,
 } = require('../../../utils/printBluetoothGate')
+const {
+  fetchAgtCustomerTaxId,
+} = require('../../../utils/agtCustomerTaxId')
 
 const {
   wxAsyncApi,judgmentData,handleTimeValue,fmoney,
@@ -161,20 +164,26 @@ Page({
     const item = this.data.item || {}
     const from = this.data.from || {}
     const payLogId = item.id || from.id
-    const params = {
-      document_type: 'FT',
-      poll: 0,
-      poll_times: 0,
-      poll_interval: 3,
-      source_type: 'user_pay_log',
-      source_id: payLogId,
-      customer_tax_id: '999999999',
-    }
     const companyName = item.wm_name || from.wm_name || ''
-    if (companyName) {
-      params.company_name = companyName
-    }
-    return params
+    // customer_tax_id：取水表用户信息里的 NIF；本地取不到则按 wm_no 拉取
+    return fetchAgtCustomerTaxId({
+      wm_no: item.wm_no || from.wm_no,
+      meter: item.water_meter || item.meter || from.water_meter || from.meter,
+    }).then((customerTaxId) => {
+      const params = {
+        document_type: 'FT',
+        poll: 0,
+        poll_times: 0,
+        poll_interval: 3,
+        source_type: 'user_pay_log',
+        source_id: payLogId,
+        customer_tax_id: customerTaxId,
+      }
+      if (companyName) {
+        params.company_name = companyName
+      }
+      return params
+    })
   },
 
   patchLocalInvoiceStatus(invoiceStatus, extra) {
@@ -220,7 +229,9 @@ Page({
       title: oiLang.agtLoading || langUi.kjz_status,
       mask: true,
     })
-    issueAgtInvoiceThenQueryEstado(that.buildAgtFtParams()).then(({ issueRes, finalRes, request_id }) => {
+    that.buildAgtFtParams()
+      .then((params) => issueAgtInvoiceThenQueryEstado(params))
+      .then(({ issueRes, finalRes, request_id }) => {
       wx.hideLoading()
       that.setData({ submitting_agt_ft: false })
       const documentNo = mergeAgtDocumentNo(issueRes, finalRes)
@@ -254,7 +265,9 @@ Page({
         return
       }
       const res = finalRes || issueRes
-      if (isAgtValidationPending(res) && documentNo) {
+      // 票号/request_id 兜底，避免查询返回缺字段时把 pending 误判成失败
+      const agtHints = { documentNo, requestId }
+      if (isAgtValidationPending(res, agtHints) && documentNo) {
         that.patchLocalInvoiceStatus(4, {
           invoice_code: documentNo,
           agt_document_no: documentNo,

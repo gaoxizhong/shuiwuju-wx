@@ -12,6 +12,9 @@ const {
   getStoredConnectDevice,
   runAfterBluetoothGate,
 } = require('./../../utils/printBluetoothGate')
+const {
+  fetchAgtCustomerTaxId,
+} = require('./../../utils/agtCustomerTaxId')
 
 const {
   wxAsyncApi,
@@ -26,6 +29,8 @@ const {
   resolveAgtIssueDocumentType,
   isFrCombinedIssued,
   isRgAgtIssued,
+  resolveLocalDocNo,
+  isAgtFtSkipped,
 } = require('./../../utils/util')
 //只需要引用encoding.js,注意路径
 var encoding = require("./../../utils/encoding.js")
@@ -109,6 +114,7 @@ Page({
     payDocType: 'FR',
     pendingPrintFlow: '',
     rcDisabled: false,
+    local_doc_no: '', // 本地单号（不接 AGT 时的票号兜底）
   },
 
   /**
@@ -146,6 +152,8 @@ Page({
       operator_name: itemInfo.operator_name?itemInfo.operator_name: '',
       rcDisabled: isFrCombinedIssued(itemInfo),
       agt_document_no: itemInfo.agt_document_no || that.data.agt_document_no || '',
+      // 未接 AGT 时的票号兜底：先取收费单自带单号，收款响应 / 收费单 ID 后续再补
+      local_doc_no: resolveLocalDocNo(itemInfo),
     })
 
     if (wx.getStorageSync('operatorNameList')) {
@@ -187,7 +195,8 @@ Page({
       return
     }
     if (flow === 'local_print_only') {
-      this.blueToothPrint()
+      // 重新拉取打印数据后再打印，避免用上一次遗留的数据
+      this.getUserBluetoolthInfoData(this.blueToothPrint)
       return
     }
     if (flow === 'demand_agt_issue') {
@@ -303,30 +312,34 @@ Page({
     const itemInfo = that.data.itemInfo
     const water_meter = itemInfo.water_meter || {}
     const otherInvoices = that.data.otherInvoices || lang.otherInvoices
-    // customer_tax_id：测试阶段固定 999999999
-    // TODO: 测试通过后恢复优先级：入参 > water_meter.nif/user_card > 999999999
+    // customer_tax_id：入参 > 水表 NIF(user_card) > 999999999 占位
     // company_name 可选：默认用水表户名
     const companyName = water_meter.wm_name || water_meter.user_name || that.data.wm_name || ''
     const payDocType = (that.data.payDocType || 'FR').toUpperCase()
-    const params = {
-      document_type: resolveAgtIssueDocumentType(payDocType),
-      // 状态查询改由前端 tr_obter_agt_estado（测试：60s 轮询至 V/I）
-      poll: 0,
-      poll_times: 0,
-      poll_interval: 3,
-      source_type: 'user_pay_demand_note',
-      source_id: itemInfo.id,
-      customer_tax_id: '999999999',
-    }
-    if (companyName) {
-      params.company_name = companyName
-    }
     wx.showLoading({
       title: otherInvoices.agtLoading,
       mask: true
     })
     // 开票 → 查状态；V 直接打印；pending 且已有发票号可「仍打印」
-    issueAgtInvoiceThenQueryEstado(params).then(({ issueRes, finalRes, request_id }) => {
+    fetchAgtCustomerTaxId({
+      wm_no: that.data.wm_no,
+      meter: water_meter,
+    }).then((customerTaxId) => {
+      const params = {
+        document_type: resolveAgtIssueDocumentType(payDocType),
+        // 状态查询改由前端 tr_obter_agt_estado（测试：60s 轮询至 V/I）
+        poll: 0,
+        poll_times: 0,
+        poll_interval: 3,
+        source_type: 'user_pay_demand_note',
+        source_id: itemInfo.id,
+        customer_tax_id: customerTaxId,
+      }
+      if (companyName) {
+        params.company_name = companyName
+      }
+      return issueAgtInvoiceThenQueryEstado(params)
+    }).then(({ issueRes, finalRes, request_id }) => {
       wx.hideLoading()
       const documentNo = mergeAgtDocumentNo(issueRes, finalRes)
       const requestId = request_id || extractAgtRequestId(finalRes) || extractAgtRequestId(issueRes)
@@ -361,7 +374,8 @@ Page({
         return
       }
       const res = finalRes || issueRes
-      if (isAgtValidationPending(res) && documentNo) {
+      const agtHints = { documentNo, requestId }
+      if (isAgtValidationPending(res, agtHints) && documentNo) {
         that.setData({
           agt_document_no: documentNo,
           agt_request_id: requestId
@@ -381,7 +395,7 @@ Page({
       }
       const errors = getAgtValidationErrors(res)
       let failContent = ''
-      if (isAgtValidationPending(res)) {
+      if (isAgtValidationPending(res, agtHints)) {
         const is429 = errors.some((e) => String(e).indexOf('429') !== -1
           || /limite|限流|excedido/i.test(String(e)))
         failContent = is429
@@ -397,18 +411,32 @@ Page({
       }
       wx.showModal({
         title: otherInvoices.agtFailTitle,
-        content: failContent.slice(0, 500),
-        showCancel: false,
-        confirmText: lang.dialog.confirmText
+        content: (failContent.slice(0, 320) + '\n\n' + that.buildLocalPrintHint()).slice(0, 500),
+        showCancel: true,
+        confirmText: lang.dialog.confirmText,
+        cancelText: otherInvoices.printAnywayBtn || otherInvoices.printAnyway,
+        success: (r) => {
+          // AGT 不可用时，仍可用本地单号打印小票
+          if (r.cancel) {
+            that.getUserBluetoolthInfoData(that.blueToothPrint)
+          }
+        }
       })
     }).catch(e => {
       wx.hideLoading()
       console.log('AGT开票失败', e)
       wx.showModal({
         title: otherInvoices.agtFailTitle,
-        content: (e.desc || e.msg || that.formatAgtResultForDisplay(e)).slice(0, 500),
-        showCancel: false,
-        confirmText: lang.dialog.confirmText
+        content: ((e.desc || e.msg || that.formatAgtResultForDisplay(e)) + '\n\n' + that.buildLocalPrintHint()).slice(0, 500),
+        showCancel: true,
+        confirmText: lang.dialog.confirmText,
+        cancelText: otherInvoices.printAnywayBtn || otherInvoices.printAnyway,
+        success: (r) => {
+          // AGT 不可用时，仍可用本地单号打印小票
+          if (r.cancel) {
+            that.getUserBluetoolthInfoData(that.blueToothPrint)
+          }
+        }
       })
     })
   },
@@ -454,11 +482,20 @@ Page({
       }
       payDemandNote(params).then(res => {
         const itemInfo = Object.assign({}, that.data.itemInfo, { pay_status: 1 })
+        // 收款响应可能回带本地单号（发票号/收据号），作为不接 AGT 时的打印兜底
+        const localDocNo = resolveLocalDocNo(res && res.data)
+          || resolveLocalDocNo(res && res.data && res.data.data)
+          || that.data.local_doc_no
+          || ''
+        if (localDocNo) {
+          itemInfo.local_doc_no = localDocNo
+        }
         that.setData({
           status: 'print',
           showPay: false,
           pay_success: true,
           password_layer: false,
+          local_doc_no: localDocNo,
           itemInfo
         })
         if (itemInfo.type == 1) {
@@ -470,7 +507,12 @@ Page({
           const runAgt = () => {
             that.issueAgtInvoiceThenPrint()
           }
-          if (payDocType === 'RG' || payDocType === 'FT' || payDocType === 'FR') {
+          if (isAgtFtSkipped(payDocType)) {
+            // 临时测试：FT 不走 AGT，收款后直接本地打印（票号走本地兜底）
+            runAfterBluetoothGate(that, 'local_print_only', () => {
+              that.getUserBluetoolthInfoData(that.blueToothPrint)
+            })
+          } else if (payDocType === 'RG' || payDocType === 'FT' || payDocType === 'FR') {
             runAfterBluetoothGate(that, 'demand_agt_issue', runAgt)
           } else {
             that.getUserBluetoolthInfoData(that.blueToothPrint)
@@ -742,6 +784,46 @@ Page({
       }
     });
   },
+  // 本地单号（不接 AGT 时的票号兜底）：收款响应号 > 收费单自带号 > 收费单 ID
+  resolveLocalDocNoValue() {
+    const itemInfo = this.data.itemInfo || {}
+    return String(
+      this.data.local_doc_no
+      || resolveLocalDocNo(itemInfo)
+      || (itemInfo.id || '')
+    ).trim()
+  },
+  // 小票票号行：优先 AGT 票号，未接 AGT 时回落本地单号
+  resolvePrintDocLine() {
+    const otherInvoices = this.data.otherInvoices || lang.otherInvoices
+    const payDocType = (this.data.payDocType || '').toUpperCase()
+    const agtDocNo = String(this.data.agt_document_no || '').trim()
+    const localDocNo = this.resolveLocalDocNoValue()
+    const docNo = agtDocNo || localDocNo
+    if (!docNo) {
+      return ''
+    }
+    // AGT 票号形如 "FT 0001/2026"，据此决定用发票号还是收据号标签
+    const isAgtNo = !!agtDocNo || /^(FT|FR|RG|FA)[\s/-]/i.test(docNo)
+    if (isAgtNo) {
+      return (payDocType === 'RG' || /^RG[\s/]/i.test(docNo))
+        ? `${otherInvoices.reciboNoLabel}: ${docNo}`
+        : `${otherInvoices.facturaNoLabel}: ${docNo}`
+    }
+    return payDocType === 'RG'
+      ? `${otherInvoices.reciboNoLabel}: ${docNo}`
+      : `${otherInvoices.localDocNoLabel}: ${docNo}`
+  },
+  // AGT 开票失败时的本地打印提示（带本地单号）
+  buildLocalPrintHint() {
+    const otherInvoices = this.data.otherInvoices || lang.otherInvoices
+    const hint = otherInvoices.agtFailPrintLocal || ''
+    const localDocNo = this.resolveLocalDocNoValue()
+    if (!localDocNo) {
+      return hint
+    }
+    return `${hint}\n${otherInvoices.localDocNoLabel}: ${localDocNo}`
+  },
   // 获取用户打印信息
   getUserBluetoolthInfoData(f) {
     let that = this;
@@ -756,14 +838,8 @@ Page({
       const userBluetoolthInfoData = res.data;
       let date = handleTimeValue();
       let receiptInfo_title = `EPASKS-E.P.`;
-      const otherInvoices = that.data.otherInvoices || lang.otherInvoices
-      const agt_document_no = that.data.agt_document_no
-      const payDocType = (that.data.payDocType || '').toUpperCase()
-      const docLine = agt_document_no
-        ? (payDocType === 'RG' || /^RG[\s/]/i.test(agt_document_no)
-          ? `${otherInvoices.reciboNoLabel}: ${agt_document_no}`
-          : `${otherInvoices.facturaNoLabel}: ${agt_document_no}`)
-        : ''
+      // 票号：AGT 票号优先，未接 AGT 时用本地单号兜底
+      const docLine = that.resolvePrintDocLine()
       let receiptInfo_title_1 = `
 Empresa Publica de Aguas e Saneamento do Cuanza Su7Sul Sul EP
 Avenida 14 de Abril. N° 15-zona 1 Sumbe- Cuanza-Sul
@@ -845,7 +921,7 @@ Giro: ${selectradio_info.area_code}
 
 Espécies: ${selectradio_info.price_name}
 Montante: ${fmoney(selectradio_info.total_money,2)} KZ
-Recibo N°: ${selectradio_info.proforma_number?selectradio_info.proforma_number:''}
+${selectradio_info.proforma_number ? `${(this.data.otherInvoices || lang.otherInvoices).proformaNoLabel}: ${selectradio_info.proforma_number}` : ''}
 `;
       let invoiceInfo_valores = `
 Water manager

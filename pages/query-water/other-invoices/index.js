@@ -595,7 +595,7 @@ Giro: ${selectradio_info.area_code}
 Espécies: ${this.data.seltTypeInfo.text}
 Montante: ${fmoney(amount,2)} KZ
 ${agt_document_no ? `${otherInvoices.facturaNoLabel}: ${agt_document_no}` : ''}
-${otherInvoices.reciboNoLabel}: ${proforma_number ? proforma_number : ''}
+${proforma_number ? `${otherInvoices.proformaNoLabel}: ${proforma_number}` : ''}
 `;
     let invoiceInfo_valores = `
 Water manager

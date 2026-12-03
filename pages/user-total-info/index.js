@@ -2,7 +2,7 @@
 const app = getApp()
 console.log(new Date().getDay())
 let lang = app.globalData.lang
-const {wxAsyncApi,fmoney,parseMoneyNumber,judgmentData,handleTimeValue,isAgtValidationPassed,isAgtValidationPending,getAgtValidationErrors,mergeAgtDocumentNo,extractAgtRequestId} = require('./../../utils/util')
+const {wxAsyncApi,fmoney,parseMoneyNumber,judgmentData,handleTimeValue,isAgtValidationPassed,isAgtValidationPending,getAgtValidationErrors,mergeAgtDocumentNo,extractAgtRequestId,isAgtFtSkipped} = require('./../../utils/util')
 const blueToolth = require('./../../utils/bluetoolth')
 //只需要引用encoding.js,注意路径
 var encoding = require("./../../utils/encoding.js")
@@ -14,6 +14,9 @@ const {
   getStoredConnectDevice,
   runAfterBluetoothGate,
 } = require('./../../utils/printBluetoothGate')
+const {
+  fetchAgtCustomerTaxId,
+} = require('./../../utils/agtCustomerTaxId')
 
 
 const {
@@ -186,6 +189,9 @@ Factura Automatica`,
     if (flow === 'ftfr') {
       if (!this.data.pay_success) {
         this.new_onConfirmPay()
+      } else if (isAgtFtSkipped(this.data.payDocType)) {
+        // 临时测试：FT 不走 AGT，收款后直接本地打印
+        this.getUserBluetoolthInfoData()
       } else if (this.data.pay_log_id && (this.data.fromOtherAmount || this.data.fromMeterReadingFr)) {
         this.issueAgtInvoiceThenPrint(this.data.pay_log_id)
       } else {
@@ -369,7 +375,10 @@ Factura Automatica`,
         //获取用户待缴费金额接口 
         that.getArrearsMoneySum(that.data.wm_no);
         // 从「其他金额」进入：收款后先开 AGT FT/FR，再打印
-        if ((that.data.fromOtherAmount || that.data.fromMeterReadingFr) && that.data.payDocType) {
+        if (isAgtFtSkipped(that.data.payDocType)) {
+          // 临时测试：FT 不走 AGT，收款后直接本地打印（本地发号 fb_add_user_pay_log_number）
+          that.getUserBluetoolthInfoData();
+        } else if ((that.data.fromOtherAmount || that.data.fromMeterReadingFr) && that.data.payDocType) {
           that.issueAgtInvoiceThenPrint(pay_log_id)
         } else {
           that.getUserBluetoolthInfoData();
@@ -429,13 +438,9 @@ Factura Automatica`,
     return isAgtValidationPassed(res)
   },
   /**
-   * customer_tax_id：测试阶段固定 999999999
+   * customer_tax_id：入参 > 水表 NIF(user_card) > 999999999 占位
    * company_name 可选：默认用水表户名
    */
-  resolveAgtCustomerTaxId(meter, explicitTaxId) {
-    // TODO: 测试通过后恢复优先级：入参 > water_meter.nif/user_card > 999999999
-    return '999999999'
-  },
   resolveAgtCompanyName(meter, explicitName) {
     if (explicitName) return String(explicitName)
     return (meter && (meter.wm_name || meter.user_name)) || this.data.wm_name || ''
@@ -443,22 +448,29 @@ Factura Automatica`,
   buildAgtInvoiceParams(documentType, sourceId, options) {
     const opts = options || {}
     const meter = opts.meter || {}
-    const params = {
-      document_type: documentType || 'FT',
-      // 状态查询改由前端 tr_obter_agt_estado（测试：60s 轮询至 V/I）
-      poll: 0,
-      poll_times: 0,
-      poll_interval: 3,
-      source_type: 'user_pay_log',
-      // 缴费单支付记录ID：支付接口返回 data.data.id
-      source_id: sourceId || this.data.pay_log_id || (this.data.user_PayFees_info && this.data.user_PayFees_info.id),
-      customer_tax_id: this.resolveAgtCustomerTaxId(meter, opts.customer_tax_id),
-    }
     const companyName = this.resolveAgtCompanyName(meter, opts.company_name)
-    if (companyName) {
-      params.company_name = companyName
-    }
-    return params
+    // customer_tax_id：取水表用户信息里的 NIF；本地取不到则按 wm_no 拉取
+    return fetchAgtCustomerTaxId({
+      wm_no: this.data.wm_no,
+      meter,
+      explicitTaxId: opts.customer_tax_id,
+    }).then((customerTaxId) => {
+      const params = {
+        document_type: documentType || 'FT',
+        // 状态查询改由前端 tr_obter_agt_estado（测试：60s 轮询至 V/I）
+        poll: 0,
+        poll_times: 0,
+        poll_interval: 3,
+        source_type: 'user_pay_log',
+        // 缴费单支付记录ID：支付接口返回 data.data.id
+        source_id: sourceId || this.data.pay_log_id || (this.data.user_PayFees_info && this.data.user_PayFees_info.id),
+        customer_tax_id: customerTaxId,
+      }
+      if (companyName) {
+        params.company_name = companyName
+      }
+      return params
+    })
   },
   issueAgtInvoiceThenPrint(payLogId) {
     const that = this
@@ -477,9 +489,9 @@ Factura Automatica`,
       mask: true
     })
     // 开票 → 查状态；V 直接打印；pending 且已有发票号可「仍打印」
-    issueAgtInvoiceThenQueryEstado(that.buildAgtInvoiceParams(that.data.payDocType, sourceId, {
+    that.buildAgtInvoiceParams(that.data.payDocType, sourceId, {
       company_name: that.data.wm_name
-    })).then(({ issueRes, finalRes, request_id }) => {
+    }).then((params) => issueAgtInvoiceThenQueryEstado(params)).then(({ issueRes, finalRes, request_id }) => {
       wx.hideLoading()
       const documentNo = mergeAgtDocumentNo(issueRes, finalRes)
       const requestId = request_id || extractAgtRequestId(finalRes) || extractAgtRequestId(issueRes)
@@ -502,7 +514,8 @@ Factura Automatica`,
         return
       }
       const res = finalRes || issueRes
-      if (isAgtValidationPending(res) && documentNo) {
+      const agtHints = { documentNo, requestId }
+      if (isAgtValidationPending(res, agtHints) && documentNo) {
         that.setData({
           invoice_code: documentNo,
           agt_document_no: documentNo,
@@ -522,7 +535,7 @@ Factura Automatica`,
         return
       }
       let title = otherInvoices.agtIssueFail
-      if (isAgtValidationPending(res)) {
+      if (isAgtValidationPending(res, agtHints)) {
         const errors = getAgtValidationErrors(res)
         const is429 = errors.some((e) => String(e).indexOf('429') !== -1
           || /limite|限流|excedido/i.test(String(e)))
@@ -535,6 +548,22 @@ Factura Automatica`,
         if (detail) {
           title = `${otherInvoices.agtIssueFail}：${detail}`.slice(0, 60)
         }
+      }
+      // 已拿到 AGT 票号时不强制拦死：失败弹窗也提供「仍打印」出口
+      if (documentNo) {
+        wx.showModal({
+          title,
+          content: `${otherInvoices.agtFailPrintAnyway || otherInvoices.agtPendingPrintConfirm}\n${otherInvoices.agtInvoiceNo}: ${documentNo}`,
+          showCancel: true,
+          confirmText: lang.dialog.confirmText,
+          cancelText: otherInvoices.printAnywayBtn || otherInvoices.printAnyway,
+          success: (r) => {
+            if (r.cancel) {
+              saveDocAndPrint()
+            }
+          }
+        })
+        return
       }
       wx.showToast({
         title,

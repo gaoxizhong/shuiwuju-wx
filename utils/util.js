@@ -215,18 +215,24 @@ function getAgtDocStatuses(res) {
 /**
  * 已提交但校验结果未返回（如 obterEstado 429 限流）
  * 此时不可当开票成功，也不宜只提示笼统失败
+ * @param {Object} [res] 接口返回
+ * @param {Object} [hints] 已知信息兜底（查询返回可能不含票号/请求号）
+ * @param {string} [hints.documentNo] 已取得的 AGT 票号
+ * @param {string} [hints.requestId] 已取得的 AGT 请求号
  */
-function isAgtValidationPending(res) {
+function isAgtValidationPending(res, hints) {
   if (isAgtValidationPassed(res)) return false
   const data = getAgtInvoiceData(res)
   const { validationStatus, docStatus } = getAgtDocStatuses(res)
   // 已有明确无效态，不算 pending
   if (validationStatus === 'I' || docStatus === 'I') return false
   if (data.rate_limited === true) return true
+  const h = hints || {}
   const hasDocNo = !!(data.document_no || data.documentNo
-    || (data.submission && (data.submission.document_no || data.submission.documentNo)))
+    || (data.submission && (data.submission.document_no || data.submission.documentNo))
+    || h.documentNo)
   const submitOk = !!(data.submit_result && data.submit_result.success !== false)
-  const hasRequestId = !!(data.request_id || data.requestID)
+  const hasRequestId = !!(data.request_id || data.requestID || h.requestId)
   if (!hasDocNo && !submitOk && !hasRequestId) return false
   // 尚无校验状态
   if (validationStatus || docStatus) return false
@@ -466,6 +472,82 @@ function mergeAgtDocumentNo(issueRes, estadoRes) {
   )
 }
 
+/** AGT 买方 NIF 兜底占位值（未标识买方的国内纳税人可用） */
+const AGT_DEFAULT_CUSTOMER_TAX_ID = '999999999'
+
+/**
+ * AGT customer_tax_id（买方 NIF）
+ * 优先级：显式入参 > 水表 NIF（meter.nif / meter.user_card）> 999999999 占位
+ * @param {Object} [meter] 水表/用户对象
+ * @param {string} [explicitTaxId] 显式传入的税号（最高优先）
+ * @returns {string}
+ */
+function resolveAgtCustomerTaxId(meter, explicitTaxId) {
+  const pick = (v) => {
+    if (v === null || v === undefined) return ''
+    const t = String(v).trim()
+    return t && t !== 'undefined' && t !== 'null' ? t : ''
+  }
+  const explicit = pick(explicitTaxId)
+  if (explicit) return explicit
+  const m = meter || {}
+  return pick(m.nif) || pick(m.user_card) || pick(m.tax_id) || pick(m.taxId) || AGT_DEFAULT_CUSTOMER_TAX_ID
+}
+
+/**
+ * 临时测试开关：FT 流程跳过 AGT 开票
+ * true  = FT 收款后不调 tr_issue_agt_invoice / tr_obter_agt_estado，直接本地打印
+ * false = 恢复正常（走 AGT 开票后再打印）  ← 当前状态
+ * 只影响 FT；FR / RG / FA / NC 不受影响。
+ */
+const AGT_FT_SKIP = false
+
+/**
+ * 是否跳过 AGT 开票（仅 FT 生效）
+ * @param {string} [payDocType] FT / FR / RG / FA
+ * @returns {boolean}
+ */
+function isAgtFtSkipped(payDocType) {
+  if (!AGT_FT_SKIP) return false
+  return String(payDocType || '').toUpperCase() === 'FT'
+}
+
+/** 本地（非 AGT）单号候选字段，按优先级排列 */
+const LOCAL_DOC_NO_FIELDS = [
+  'invoice_number',
+  'receipt_number',
+  'local_invoice_code',
+  'invoice_code',
+  'order_no',
+  'doc_number',
+  'bill_code',
+]
+
+/**
+ * 本地单号兜底：未接 AGT 时也能拿到可打印的单号
+ * 优先级：显式入参 > 来源对象上的候选字段
+ * @param {Object} [source] 收费单 / 缴费记录 / 接口响应
+ * @param {string} [explicit] 显式单号（最高优先）
+ * @param {string[]} [fields] 候选字段（默认 LOCAL_DOC_NO_FIELDS）
+ * @returns {string}
+ */
+function resolveLocalDocNo(source, explicit, fields) {
+  const pick = (v) => {
+    if (v === null || v === undefined) return ''
+    const t = String(v).trim()
+    return t && t !== 'undefined' && t !== 'null' ? t : ''
+  }
+  const direct = pick(explicit)
+  if (direct) return direct
+  const s = source || {}
+  const list = fields && fields.length ? fields : LOCAL_DOC_NO_FIELDS
+  for (let i = 0; i < list.length; i++) {
+    const v = pick(s[list[i]])
+    if (v) return v
+  }
+  return ''
+}
+
 module.exports = {
   wxAsyncApi,
   debounce,
@@ -474,6 +556,12 @@ module.exports = {
   parseMoneyNumber,
   judgmentData,
   handleTimeValue,
+  AGT_DEFAULT_CUSTOMER_TAX_ID,
+  resolveAgtCustomerTaxId,
+  AGT_FT_SKIP,
+  isAgtFtSkipped,
+  LOCAL_DOC_NO_FIELDS,
+  resolveLocalDocNo,
   getAgtErrorDescription,
   isAgtRegistarUnauthorized,
   getAgtInvoiceData,

@@ -19,6 +19,9 @@ const {
   runAfterBluetoothGate,
 } = require('../../../utils/printBluetoothGate')
 const {
+  fetchAgtCustomerTaxId,
+} = require('../../../utils/agtCustomerTaxId')
+const {
   countWater,
   readingPic,
   getUserBluetoolthInfoData,
@@ -200,19 +203,27 @@ Factura Automatica`,
 
   buildAgtFaParams(payLogId) {
     const form = this.data.form || {}
-    const params = {
-      document_type: 'FA',
-      poll: 0,
-      poll_times: 0,
-      poll_interval: 3,
-      source_type: 'user_pay_log',
-      source_id: payLogId,
-      customer_tax_id: '999999999',
-    }
-    if (form.wm_name) {
-      params.company_name = form.wm_name
-    }
-    return params
+    const meter = (this.data.userBluetoolthInfoData && this.data.userBluetoolthInfoData.water_meter) || form
+    // customer_tax_id：取水表用户信息里的 NIF；本地取不到则按 wm_no 拉取
+    return fetchAgtCustomerTaxId({
+      wm_no: form.wm_no,
+      meter,
+      explicitTaxId: form.customer_tax_id || form.nif,
+    }).then((customerTaxId) => {
+      const params = {
+        document_type: 'FA',
+        poll: 0,
+        poll_times: 0,
+        poll_interval: 3,
+        source_type: 'user_pay_log',
+        source_id: payLogId,
+        customer_tax_id: customerTaxId,
+      }
+      if (form.wm_name) {
+        params.company_name = form.wm_name
+      }
+      return params
+    })
   },
 
   issueAgtFaThenPrint(payLogId) {
@@ -230,7 +241,9 @@ Factura Automatica`,
       title: oi.agtLoading,
       mask: true,
     })
-    issueAgtInvoiceThenQueryEstado(that.buildAgtFaParams(payLogId)).then(({ issueRes, finalRes, request_id }) => {
+    that.buildAgtFaParams(payLogId)
+      .then((params) => issueAgtInvoiceThenQueryEstado(params))
+      .then(({ issueRes, finalRes, request_id }) => {
       wx.hideLoading()
       const documentNo = mergeAgtDocumentNo(issueRes, finalRes)
       const requestId = request_id || extractAgtRequestId(finalRes) || extractAgtRequestId(issueRes)

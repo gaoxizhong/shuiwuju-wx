@@ -13,7 +13,6 @@
     "pages/maintenance/maintenance/index",
     "pages/maintenance/equipment/index",
     "pages/business-hall/index/index",
-    "pages/business-hall/historical/index",
     "pages/business-hall/fecho/index",
     "pages/business-hall/user-pay-info/index",
     "pages/financial-manager/search-account/index",
@@ -30,7 +29,6 @@
     "pages/admin/set-lang/index",
     "pages/query-water/fecho/index",
     "pages/query-water/other-invoices/index",
-    "pages/query-water/quick-factura/index",
     "pages/water-info-edit/index",
     "pages/user-parenType-info/index",
     "pages/userInfoDetails/index"

@@ -3,23 +3,15 @@ const app = getApp()
 let lang = app.globalData.lang
 const {
   wxAsyncApi,
-  mergeAgtDocumentNo,
-  extractAgtRequestId,
-  isAgtValidationPassed,
-  isAgtValidationPending,
 } = require('./../../../../utils/util')
 const blueToolth = require('./../../../../utils/bluetoolth')
 const {
   arrEncoderCopy,
-  maybeAppendAgtInvoiceQr,
 } = require('./../../../../utils/print')
 const {
   getStoredConnectDevice,
   runAfterBluetoothGate,
 } = require('./../../../../utils/printBluetoothGate')
-import {
-  issueAgtInvoiceThenQueryEstado,
-} from '../../../../apis/admin'
 const {
   getArrearsMoneySum,
   payWater,
@@ -28,7 +20,6 @@ const {
   setInvoiceStatus,
   addUserPayLogNumber
 } = require('./../../../../apis/water')
-const { getRegistarFactura } = require('../../../../apis/agt')
 import {
   getBusinessHallList,
 } from '../../../../apis/business-hall'
@@ -70,8 +61,6 @@ Page({
 Factura Automatica`,
     historyPaymentBills: [],
     indexLang: lang.index,
-    agt_document_no: '',
-    agt_request_id: '',
     pendingPrintFlow: '',
   },
 
@@ -279,93 +268,6 @@ Factura Automatica`,
     })
   },
 
-  buildAgtInvoiceParams() {
-    const form = this.data.form || {}
-    const params = {
-      document_type: 'FT',
-      poll: 0,
-      poll_times: 0,
-      poll_interval: 3,
-      source_type: 'user_pay_log',
-      source_id: form.up_id,
-    }
-    if (form.wm_no) {
-      // customer_tax_id 由后端按水表补全时可省略
-    }
-    return params
-  },
-
-  isAgtIssueSuccess(res) {
-    return isAgtValidationPassed(res)
-  },
-
-  issueAgtInvoiceThenPrint() {
-    const that = this
-    const otherInvoices = that.data.otherInvoices
-    const upId = that.data.form.up_id
-    if (!upId) {
-      wx.showToast({
-        title: otherInvoices.noDemandNoteId || lang.message.fail,
-        icon: 'none',
-      })
-      return
-    }
-    if (!that.data.is_Invoicereturn) {
-      return
-    }
-    that.setData({ is_Invoicereturn: false })
-    wx.showLoading({
-      title: otherInvoices.agtLoading,
-      mask: true,
-    })
-    const resetBtn = (delay = 1000) => {
-      setTimeout(() => that.setData({ is_Invoicereturn: true }), delay)
-    }
-    const handleFail = (res) => {
-      wx.hideLoading()
-      wx.showToast({
-        title: otherInvoices.agtIssueFail,
-        icon: 'none',
-        duration: 3000,
-      })
-      resetBtn(0)
-    }
-    issueAgtInvoiceThenQueryEstado(that.buildAgtInvoiceParams()).then(({ issueRes, finalRes, request_id }) => {
-      wx.hideLoading()
-      const documentNo = mergeAgtDocumentNo(issueRes, finalRes)
-      const requestId = request_id || extractAgtRequestId(finalRes) || extractAgtRequestId(issueRes)
-      const startPrint = (no) => {
-        that.setData({
-          agt_document_no: no || documentNo,
-          agt_request_id: requestId || '',
-          print_type: 'invoiceInfo',
-          is_Invoicereturn: true,
-        })
-        that.getUserBluetoolthInfoData(that.verifyBlueToothPrint)
-      }
-      if (that.isAgtIssueSuccess(finalRes)) {
-        wx.showToast({ title: otherInvoices.agtSuccessTitle, icon: 'none' })
-        startPrint(documentNo)
-        return
-      }
-      const res = finalRes || issueRes
-      if (isAgtValidationPending(res) && documentNo) {
-        wx.showModal({
-          title: otherInvoices.agtPending,
-          content: `${otherInvoices.agtPendingPrintConfirm}\n${otherInvoices.agtInvoiceNo}: ${documentNo}`,
-          confirmText: otherInvoices.printAnywayBtn || otherInvoices.printAnyway,
-          cancelText: lang.dialog.cancelText,
-          success: (r) => {
-            if (r.confirm) startPrint(documentNo)
-            else resetBtn(0)
-          },
-        })
-        return
-      }
-      handleFail(res)
-    }).catch(handleFail)
-  },
-
   // FR：跳转收款页，收款后再打印（不在本页直接开票/打印）
   blueToothInvoice() {
     const form = this.data.form || {}
@@ -414,7 +316,7 @@ Factura Automatica`,
     let print_type = that.data.print_type;
     let is_yujiao = that.data.is_yujiao;
     let info = [];
-    if (print_type == 'printInfo' || print_type == 'invoiceInfo') {
+    if (print_type == 'printInfo') {
       if (is_yujiao == 'automatica') {
         info = [
           ...blueToolth.printCommand.clear,
@@ -423,7 +325,6 @@ Factura Automatica`,
           ...arrEncoderCopy(that.data.printInfo_title),
           ...blueToolth.printCommand.ct_zc,
           ...arrEncoderCopy(that.data.printInfo_title_1),
-          ...blueToolth.printCommand.ct,
           ...arrEncoderCopy(that.data.printInfo_Comsumidor),
           ...blueToolth.printCommand.ct_zc,
           ...blueToolth.printCommand.left,
@@ -437,15 +338,14 @@ Factura Automatica`,
           ...blueToolth.printCommand.left,
           ...arrEncoderCopy(that.data.printInfo_facturacao_info),
           ...blueToolth.printCommand.center,
-          ...blueToolth.printCommand.ct,
           ...arrEncoderCopy(that.data.printInfo_TOTAL),
           ...blueToolth.printCommand.ct_zc,
           ...blueToolth.printCommand.center,
           ...arrEncoderCopy(that.data.pagamento_pagamento),
-          ...blueToolth.printCommand.ct,
           ...arrEncoderCopy(that.data.printInfo_valores),
           ...blueToolth.printCommand.ct_zc,
           ...blueToolth.printCommand.center,
+          ...arrEncoderCopy(that.data.printInfo_footer),
           ...arrEncoderCopy(that.data.automatica_title),
           ...arrEncoderCopy(that.data.printInfo_time),
           ...blueToolth.printCommand.enter
@@ -458,7 +358,6 @@ Factura Automatica`,
           ...arrEncoderCopy(that.data.printInfo_title),
           ...blueToolth.printCommand.ct_zc,
           ...arrEncoderCopy(that.data.printInfo_title_1),
-          ...blueToolth.printCommand.ct,
           ...arrEncoderCopy(that.data.printInfo_Comsumidor),
           ...blueToolth.printCommand.ct_zc,
           ...blueToolth.printCommand.left,
@@ -472,22 +371,18 @@ Factura Automatica`,
           ...blueToolth.printCommand.left,
           ...arrEncoderCopy(that.data.printInfo_facturacao_info),
           ...blueToolth.printCommand.center,
-          ...blueToolth.printCommand.ct,
           ...arrEncoderCopy(that.data.printInfo_TOTAL),
           ...blueToolth.printCommand.ct_zc,
           ...blueToolth.printCommand.center,
           ...arrEncoderCopy(that.data.pagamento_pagamento),
-          ...blueToolth.printCommand.ct,
           ...arrEncoderCopy(that.data.printInfo_valores),
           ...blueToolth.printCommand.ct_zc,
           ...blueToolth.printCommand.center,
+          ...arrEncoderCopy(that.data.printInfo_footer),
           ...arrEncoderCopy(that.data.printInfo_time),
           ...blueToolth.printCommand.enter
         ]
       }
-    }
-    if (print_type === 'invoiceInfo') {
-      info = maybeAppendAgtInvoiceQr(info, that.data)
     }
     console.log('开始打印，蓝牙传信息...')
     blueToolth.writeBLECharacteristicValue({
@@ -538,13 +433,7 @@ Factura Automatica`,
       }
       that.setData({ is_Printreturn: false })
     }
-    if (that.data.print_type === 'invoiceInfo') {
-      if (!that.data.is_Invoicereturn) {
-        return
-      }
-      that.setData({ is_Invoicereturn: false })
-    }
-   
+
     getUserBluetoolthInfoData(params).then(res => {
       const userBluetoolthInfoData = res.data
       console.log(userBluetoolthInfoData)
@@ -565,11 +454,7 @@ Factura Automatica`,
       let household_num = userBluetoolthInfoData.water_meter.household_num; // 供用水表户数；
       let average_pairce = userBluetoolthInfoData.user_payment[0]?userBluetoolthInfoData.user_payment[0].price/household_num.toFixed(2) : userBluetoolthInfoData.water_meter.user_bal/household_num.toFixed(2);  // 平均户数费用
 
-      const isInvoicePrint = that.data.print_type === 'invoiceInfo'
-      const agtNo = that.data.agt_document_no || ''
-      const docLine = isInvoicePrint && agtNo
-        ? `Factura N° ${agtNo}`
-        : `Aviso de cobrança N° ${userBluetoolthInfoData.user_payment[0] ? userBluetoolthInfoData.user_payment[0].order_no : ''}`
+      const docLine = `Aviso de cobrança N° ${userBluetoolthInfoData.user_payment[0] ? userBluetoolthInfoData.user_payment[0].order_no : ''}`
 
       that.setData({
         printInfo_title: `EPASKS-E.P.`,
@@ -627,6 +512,9 @@ limite de pagamento: ${that.getMoreDay(15)}`,
         printInfo_valores: `
 Saldo
 ${userBluetoolthInfoData.water_meter.user_bal} KZ
+`,
+        // 底部说明：正常字号，不加粗
+        printInfo_footer: `
 Water manager
 Processado por programaválido FE/440/AGT/2026
 `,
@@ -636,11 +524,7 @@ ${date.time}
 `,
       })
       setTimeout(() => {
-        const patch = { is_Printreturn: true }
-        if (that.data.print_type === 'invoiceInfo') {
-          patch.is_Invoicereturn = true
-        }
-        that.setData(patch)
+        that.setData({ is_Printreturn: true })
       }, 1000)
       if (typeof f == 'function') {
         return f()
@@ -648,7 +532,6 @@ ${date.time}
     }).catch((res) => {
       that.setData({
         is_Printreturn: true,
-        is_Invoicereturn: true,
       })
       wx.showToast({
         title: res.desc,
