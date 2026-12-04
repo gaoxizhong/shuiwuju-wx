@@ -986,7 +986,7 @@ Page({
         : ''
       const printInvoiceNo = agtDocNo || localOrderNo || ''
       const payDocType = (that.data.payDocType || '').toUpperCase()
-      let facturaTitle = 'Aviso de cobrança'
+      let facturaTitle = 'Nota de cobrança'
       if (agtDocNo) {
         if (payDocType === 'FR' || String(agtDocNo).indexOf('FR ') === 0) {
           facturaTitle = 'Factura/Recibo'
@@ -1005,7 +1005,7 @@ Comunicação de Roturas941648999
 Email info.epasksagmail.com
 0040.0000.9258.2876.1026.4 Banco Bai
 0055.0000.4694.8358.1011.7 Banco Atlantica
-${facturaTitle} N° ${printInvoiceNo}
+${facturaTitle} N°: ${printInvoiceNo}
 
 Dados do Cliente`;
       let printInfo_Comsumidor = `

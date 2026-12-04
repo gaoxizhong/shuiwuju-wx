@@ -10,6 +10,7 @@ const {
   fmoney,
   handleTimeValue,
   parseMoneyNumber,
+  resolvePrintOrderNo,
 } = require('./../../utils/util')
 const GBK = require('./../../utils/gbk.min')
 //只需要引用encoding.js,注意路径
@@ -364,7 +365,7 @@ Email info.epasksagmail.com
 0040.0000.9258.2876.1026.4 Banco Bai
 0055.0000.4694.8358.1011.7 Banco Atlantica
 
-Aviso de cobrança N° ${selectPrintInfo.order_no}
+Nota de cobrança N°: ${selectPrintInfo.order_no}
 
 Dados do Cliente`;
       let printInfo_Comsumidor = `
@@ -461,7 +462,7 @@ ${date_time}
 Empresa Publica de Aguas e Saneamento do Cuanza Su7Sul Sul EP
 Avenida 14 de Abril. N° 15-zona 1 Sumbe- Cuanza-Sul
 NIF: 5601022917
-Recibo N° ${selectPrintInfo.invoice_code}
+Recibo N°: ${selectPrintInfo.invoice_code}
 ORIGINAL
 Nome: ${userBluetoolthInfoData.water_meter.wm_name}
 Contribuinte: ${userBluetoolthInfoData.water_meter.user_card}`;
@@ -565,14 +566,14 @@ Utilizador: ${selectPrintInfo.operator_name}
   handlePrint(p) {
     let that = this;
     let print_type = that.data.print_type;
-    const buildReceiptInfo = (receiptInfo_number) => [
+    const buildReceiptInfo = (orderNo) => [
       ...blueToolth.printCommand.clear,
       ...blueToolth.printCommand.center,
       ...blueToolth.printCommand.ct,
       ...arrEncoderCopy(that.data.receiptInfo_title),
       ...blueToolth.printCommand.ct_zc,
       ...arrEncoderCopy(that.data.receiptInfo_title_1),
-      ...arrEncoderCopy(receiptInfo_number),
+      ...arrEncoderCopy(orderNo ? `N° Ordem: ${orderNo}\n` : ''),
       ...blueToolth.printCommand.left,
       ...arrEncoderCopy(that.data.receiptInfo_historyData),
       ...blueToolth.printCommand.center,
@@ -605,19 +606,18 @@ Utilizador: ${selectPrintInfo.operator_name}
     }
     if (print_type == 'reciboInfo' || print_type == 'receiptInfo') {
       let selectPrintInfo = that.data.selectPrintInfo;
+      // 原「Ref. Recibo」位置改为打印订单号（催缴单号）
+      const orderNo = resolvePrintOrderNo(that.data.infoData, selectPrintInfo)
+      // 取号仍要调用（用于标记收据已开具 + 留档）
       if (selectPrintInfo.receipt_number) {
-        sendPrint(buildReceiptInfo(`
-Ref. Recibo: ${selectPrintInfo.receipt_number}
-`))
+        sendPrint(buildReceiptInfo(orderNo))
         return
       }
       addUserPayLogNumber({
         id: selectPrintInfo.id,
         type: 1
-      }).then(res => {
-        sendPrint(buildReceiptInfo(`
-Ref. Recibo: ${res.data.receipt_number}
-`))
+      }).then(() => {
+        sendPrint(buildReceiptInfo(orderNo))
       })
       return
     }

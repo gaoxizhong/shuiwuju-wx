@@ -439,7 +439,20 @@ function resolveAgtObterDocumentType(hints) {
 }
 
 /**
- * 组装 obter_agt_estado 请求体（始终带上 document_type；不向后端传 item）
+ * 组装 obter_agt_estado 请求体（不向后端传 item）
+ *
+ * ⚠️ 后端 tr_obter_agt_estado 只认三种查法（报错原文）：
+ *   "request_id 不能为空（也可传 submission_id, 或 user_pay_log_id + document_type=NC）"
+ *   1) request_id
+ *   2) submission_id
+ *   3) user_pay_log_id + document_type='NC'
+ * 传 `user_pay_log_id + FT/FR/RG` 会被后端直接判 400 —— 按缴费记录查时票种只能是 NC。
+ * 因此这里按 request_id → submission_id → (user_pay_log_id + NC) 的顺序选查法。
+ *
+ * @param {Object} data
+ * @param {Object} [data.item]         缴费记录（仅前端用：推断票种 / 取 request_id）
+ * @param {string} [data.defaultType]  票种推断失败时的默认值
+ * @param {boolean} [data.ncQuery]     true：强制走 NC 查法（冲红后的状态轮询）
  */
 function normalizeObterAgtEstadoParams(data) {
   const raw = Object.assign({}, data || {})
@@ -447,13 +460,74 @@ function normalizeObterAgtEstadoParams(data) {
   delete raw.item
   const defaultType = raw.defaultType
   delete raw.defaultType
-  raw.document_type = resolveAgtObterDocumentType({
-    document_type: raw.document_type,
+  const ncQuery = !!raw.ncQuery
+  delete raw.ncQuery
+
+  const docType = resolveAgtObterDocumentType({
+    document_type: ncQuery ? '' : raw.document_type,
     document_no: raw.document_no,
     item,
     defaultType,
   })
-  return raw
+
+  const requestId = String(
+    raw.request_id
+    || raw.requestID
+    || (item && (item.agt_request_id || item.request_id || item.agt_requestId || ''))
+    || ''
+  ).trim()
+  const submissionId = raw.submission_id
+    || (item && (item.submission_id || item.agt_submission_id))
+    || 0
+  const payLogId = raw.user_pay_log_id
+
+  const out = {}
+  if (raw.document_no) out.document_no = raw.document_no
+  if (raw.poll != null) out.poll = raw.poll
+  if (raw.poll_times != null) out.poll_times = raw.poll_times
+  if (raw.poll_interval != null) out.poll_interval = raw.poll_interval
+
+  // 1) request_id —— 后端首选查法
+  if (!ncQuery && requestId) {
+    out.request_id = requestId
+    out.document_type = docType
+    return out
+  }
+  // 2) submission_id
+  if (!ncQuery && submissionId) {
+    out.submission_id = submissionId
+    out.document_type = docType
+    return out
+  }
+  // 3) 只剩 user_pay_log_id —— 后端仅接受 document_type='NC'
+  if (payLogId) out.user_pay_log_id = payLogId
+  out.document_type = 'NC'
+  return out
+}
+
+/**
+ * 推断一次 obter_agt_estado 调用实际会用哪种查法（与 normalizeObterAgtEstadoParams 同源）。
+ * 'pay_log_nc' 表示按缴费记录 + NC 口径查 —— 拿到的是冲红/该缴费记录的当前单据状态，
+ * 不一定能代表 FT/FR/RG 发票本身的状态，调用方据此避免做出误判。
+ * @returns {'request_id'|'submission_id'|'pay_log_nc'|'none'}
+ */
+function resolveAgtObterLookupForm(data) {
+  const raw = Object.assign({}, data || {})
+  const item = raw.item
+  const ncQuery = !!raw.ncQuery
+  const requestId = String(
+    raw.request_id
+    || raw.requestID
+    || (item && (item.agt_request_id || item.request_id || item.agt_requestId || ''))
+    || ''
+  ).trim()
+  const submissionId = raw.submission_id
+    || (item && (item.submission_id || item.agt_submission_id))
+    || 0
+  if (!ncQuery && requestId) return 'request_id'
+  if (!ncQuery && submissionId) return 'submission_id'
+  if (raw.user_pay_log_id) return 'pay_log_nc'
+  return 'none'
 }
 
 /** 合并开票结果与查询结果的发票号 */
@@ -524,6 +598,38 @@ const LOCAL_DOC_NO_FIELDS = [
 ]
 
 /**
+ * 解析小票要打印的订单号（催缴单号 order_no）
+ * 数据源可以是对象（缴费记录 / 催缴单）或数组（缴费单列表 / 催缴单列表），
+ * 按传入顺序取第一个非空 order_no。
+ * @param {...any} sources
+ * @returns {string}
+ */
+function resolvePrintOrderNo(...sources) {
+  const pick = (v) => {
+    if (v === null || v === undefined) return ''
+    const t = String(v).trim()
+    return t && t !== 'undefined' && t !== 'null' ? t : ''
+  }
+  const fromOne = (obj) => {
+    if (!obj || typeof obj !== 'object') return ''
+    return pick(obj.order_no || obj.orderNo || obj.order_number)
+  }
+  for (const src of sources) {
+    if (!src) continue
+    if (Array.isArray(src)) {
+      for (let i = 0; i < src.length; i++) {
+        const no = fromOne(src[i])
+        if (no) return no
+      }
+      continue
+    }
+    const no = fromOne(src)
+    if (no) return no
+  }
+  return ''
+}
+
+/**
  * 本地单号兜底：未接 AGT 时也能拿到可打印的单号
  * 优先级：显式入参 > 来源对象上的候选字段
  * @param {Object} [source] 收费单 / 缴费记录 / 接口响应
@@ -562,6 +668,7 @@ module.exports = {
   isAgtFtSkipped,
   LOCAL_DOC_NO_FIELDS,
   resolveLocalDocNo,
+  resolvePrintOrderNo,
   getAgtErrorDescription,
   isAgtRegistarUnauthorized,
   getAgtInvoiceData,
@@ -576,6 +683,7 @@ module.exports = {
   resolveAgtPayLogDeleteGate,
   resolveAgtObterDocumentType,
   normalizeObterAgtEstadoParams,
+  resolveAgtObterLookupForm,
   resolveAgtIssueDocumentType,
   isAgtDocumentFr,
   isFrCombinedIssued,

@@ -12,6 +12,10 @@
 > - 删除后"先开票后收款 FT"仅剩 `user-pay-info` 一条路径且带 P1-3 缺陷。
 > - 2026-12-03 **`customer_tax_id` 改为取水表 NIF**：新增 `utils/util.js` → `resolveAgtCustomerTaxId()` 与 `utils/agtCustomerTaxId.js` → `fetchAgtCustomerTaxId()`，覆盖 5 处开票点（FT/FR/RG/FA）；优先级为 显式入参 > `user_card`/`nif` > `999999999`。P0-3 关闭。
 > - 2026-12-03 **形式发票票号标签改为 `Pro-forma N°`**（新增语言键 `otherInvoices.proformaNoLabel`），并确认形式发票为 **PF 编号、不走 AGT**。P1-8 关闭。
+> - 2026-12-04 **开票提示统一去掉「AGT」前缀**（3 个语言键，中葡同步）：`agtLoading`「AGT开票中...」→「**开票中...**」；`agtSuccessTitle`「AGT开票成功」→「**开票成功**」；`agtFailTitle`「AGT开票失败」→「**开票失败**」。葡语分别为「Emissão...」/「Emitido com sucesso」/「Falha na emissão」。这三个键被 6 个开票/打印提交入口共用（`user-water-info` / `user-total-info` / `user-parenType-info` / `user-pay-info` ×2 / `adiantamento-water`），一处改动全部生效。
+> - 2026-12-04 **小票取消「Ref. Recibo」行，改为在原位置打印订单号 `N° Ordem`**（7 个打印位 / 3 页）。取号调用保留；各类小票仍保有单据号（收据 `Recibo N°`、发票 `Factura N°`、借项通知单 `NOTA DE DÉBITO Nº`）。新增 `utils/util.js` `resolvePrintOrderNo()` 统一解析订单号。同时核查确认**订单号字段 `order_no` 现成可用**（催缴单 + 缴费记录都有）。详见 §10.9。
+> - 2026-12-03 **修复「删除缴费记录」门禁查询 400**：`tr_obter_agt_estado` 后端只认 `request_id` / `submission_id` / `user_pay_log_id + document_type=NC` 三种查法，原前端按缴费记录查时发的是 `user_pay_log_id + document_type=FT` → 后端 400「request_id 不能为空」，门禁失败又把删除整条堵死。查法改由 `utils/util.js` `normalizeObterAgtEstadoParams` 统一裁决，门禁查询失败改为降级按本地记录状态判定。详见 §8.5。
+> - 2026-12-03 **催缴单葡语文案统一改为「Nota de cobrança」**：原「Aviso de cobrança」全部替换，涉及 `lang/en.js` 16 处 + 6 个页面/小票打印行 7 处（`pay/print-info`、`user-water-info`、`business-hall/index`、`userInfoDetails`、`today-summary`、`fecho`、`adiantamento-water` 回落标题）。中文「催缴单」不变。
 > - 2026-12-03 **更正原报告误判**：`adiantamento-water`（预交费）**实际已接 AGT FA**，并非"FA 未接 AGT"。
 
 ---
@@ -42,7 +46,7 @@
 | 主题 | 覆盖文件 |
 |------|----------|
 | AGT 接口层 | `apis/admin.js`、`apis/agt.js`、`apis/water.js`、`apis/business-hall.js`、`apis/financial-manager.js` |
-| AGT 判定工具层 | `utils/util.js`（AGT 相关 14 个函数） |
+| AGT 判定工具层 | `utils/util.js`（AGT 相关 15 个函数） |
 | 打印层 | `utils/print.js`、`utils/printBluetoothGate.js`、`utils/escposQr.js`、`utils/bluetoolth.js` |
 | 催缴单 | `pages/query-water/pay/{collect-info,confirm-info,print-info}`、`pages/user-water-info`、`pages/financial-manager/bill-payment` |
 | 发票/收据/二合一 | `pages/user-water-info`、`pages/user-parenType-info`、`pages/user-total-info`、`pages/business-hall/user-pay-info`（`quick-factura` 已删除） |
@@ -75,7 +79,7 @@
 
 | 层级 | 名称 | 载体 | 上报 AGT |
 |------|------|------|----------|
-| 业务单据 | 催缴单 / Aviso de cobrança | `fb_user_payment`（`up_id`） | 否 |
+| 业务单据 | 催缴单 / Nota de cobrança | `fb_user_payment`（`up_id`） | 否 |
 | AGT 电子票 | FT / FR / RG / NC / FA | AGT documentType | **是** |
 | 本地凭证 | Factura Simplificada / Recibo / Factura-proforma | 蓝牙小票 | 否 |
 
@@ -158,13 +162,13 @@ collect-info（抄表+拍照）
   → confirm-info → readingPic(fb_wm_reading)
       响应 res.data.data.up_id  ← 催缴单 ID
   → reLaunch print-info?up_id=...
-      ├─ 打印催缴单 print_type='printInfo'  → "Aviso de cobrança N° {order_no}"
+      ├─ 打印催缴单 print_type='printInfo'  → "Nota de cobrança N° {order_no}"
       └─ 打印发票   print_type='invoiceInfo' → "Factura N° {agt_document_no}"
                                         └─ 先调 AGT 开 FT，成功才打印
 ```
 
 **关键点**：
-- `print-info/index.js:570-572` 打印文案区分两态：普通催缴单打 `Aviso de cobrança N° {order_no}`，已开 AGT 发票打 `Factura N° {agt_document_no}`（`index.js:568-572`）。
+- `print-info/index.js:570-572` 打印文案区分两态：普通催缴单打 `Nota de cobrança N° {order_no}`，已开 AGT 发票打 `Factura N° {agt_document_no}`（`index.js:568-572`）。
 - `print-info/index.js:282-296` `buildAgtInvoiceParams()` 开 FT，`source_id = form.up_id`，**不传 `customer_tax_id`**（`if (form.wm_no) { /* 空注释 */ }` 是死代码块，见 P1-6）。
 - 打印内容走 `utils/print.js:174` `maybeAppendAgtInvoiceQr()` —— 仅 `print_type==='invoiceInfo'` 时追加 AGT 校验二维码（`print-info/index.js:489-491`）。
 
@@ -371,14 +375,14 @@ clickDelete(item)
 ### 8.2 门禁决策（`utils/util.js:312-332` `resolveAgtPayLogDeleteGate`）
 
 ```
-obterAgtEstado(user_pay_log_id, item, defaultType='FT')
+obterAgtEstado(user_pay_log_id, item, defaultType='FT')   ← 查法由 utils/util.js 裁决（见 §8.5）
   → resolveAgtPayLogDeleteGate(item, estadoRes)
       ├─ 'delete_ok'      已冲红完成（business_status==6 / credit_note_ok / nc_ok）→ 直接删
       ├─ 'forbid_issuing' business_status==4（开票中）或 pending → 拒绝，提示先查 AGT 状态
       └─ 'need_nc'        business_status==2 / 本地 invoice_status==2 / 有票号 / agtValid
             → issueAgtCreditNote({user_pay_log_id, reason, poll:1, poll_times:5, poll_interval:3})
               → extractNcDocumentNo(ncRes)      ← 取出 NC 单号（原先整个响应被丢弃）
-              → pollObterUntilRedInk(5 次 × 3s, document_type='NC')
+              → pollObterUntilRedInk(5 次 × 3s, ncQuery=true → user_pay_log_id + document_type='NC')
                   → isAgtPayLogRedInkDone → {done:true} → 继续删除
                   → 轮询 5 次仍未确认 / 查询接口失败 → {done:false, ncDocNo}
                       → 弹窗「冲红已提交，AGT 状态未确认。是否仍继续删除该记录？」
@@ -389,7 +393,13 @@ obterAgtEstado(user_pay_log_id, item, defaultType='FT')
   → delAllUserPayLog({user_pay_log_id, del_data_time})
 ```
 
-> 门禁查询（第一次 `obterAgtEstado`）失败时不做删除出口 —— 此时完全不知道该记录是否已开票，删除风险更高，改为提示「查询 AGT 状态失败，请稍后重试」。
+> **2026-12-04 调整**：门禁查询（第一次 `obterAgtEstado`）失败时**不再直接堵死删除**，改为**降级为「仅按本地缴费记录状态判定」**（`estadoRes` 传 `null`，`resolveAgtPayLogDeleteGate` 退回读 `item.agt_business_status` / `invoice_status` / `bill_invoice_code` / `agt_document_no`）：
+> - 本地已开票 → 仍走冲红（`need_nc`）→ 冲红本身失败/未确认有弹窗出口；
+> - 本地 `agt_business_status==4`（开票中）→ **仍然拒绝删除**（`forbid_issuing`）；
+> - 本地无票 → 直接删，结束时提示「已删除，但未能查询 AGT 状态（按本地记录状态处理）」。
+>
+> 原因：原「门禁查询失败 = 拒绝删除」与 §8.5 的查法缺陷叠加后，缴费记录**必然删不掉**；且本地记录本身就是服务端数据（开票成功后后端会回写 `bill_invoice_code` / `agt_document_no` / `invoice_status`），作为降级依据可靠。
+> 语言键：`agtDeleteNcQueryFail` → 改为 **`agtDeleteNcQueryDegraded`**（语义由「失败阻断」变为「降级提示」）。
 
 ### 8.3 冲红状态判定（`utils/util.js:300-306`）
 
@@ -414,7 +424,7 @@ business_status === 6
 | 轮询不再硬性 reject | `pollObterUntilRedInk()` | 返回 `{done, estadoRes, ncDocNo, queryFailed}`；查询接口失败也走同一出口 |
 | **冲红提交失败不再卡死** | `issueNcForPayLog()` 的 `.catch` | AGT 返回「**校验无效**」等错误时不再整链 reject，改为 `{done:false, ncFailed:true, error}` |
 | 状态未确认 / 提交失败时询问用户 | `confirmNcUnconfirmed()`（新增） | 两种情形分别弹窗（见下表），确认即继续走本地删除接口 |
-| 门禁查询失败单独提示 | `runDeletePayLogWithAgtGate()` | 区分「查询失败」与「冲红失败」，提示更准确 |
+| 门禁查询失败单独提示 | `runDeletePayLogWithAgtGate()` | 区分「查询失败」与「冲红失败」，提示更准确（**2026-12-04 改为降级判定，见 §8.5**） |
 
 冲红未完成时的两种弹窗：
 
@@ -423,10 +433,10 @@ business_status === 6
 | 冲红已提交、状态未确认 | 冲红状态未确认 | 冲红已提交，AGT 状态未确认。是否仍继续删除该记录？（带 NC 单号） | 确认 |
 | 冲红提交失败（校验无效） | **AGT 校验无效** | AGT 校验无效，冲红未能完成。是否仍删除本地记录？（带后端 desc） | **仍删除** |
 
-语言键新增：`agtDeleteNcUnconfirmedTitle` / `agtDeleteNcUnconfirmed` / `agtDeleteNcUnconfirmedKeep` / `agtDeleteNcInvalidTitle` / `agtDeleteNcInvalid` / `agtDeleteNcStillDelete` / `agtDeleteNcQueryFail`。
+语言键新增：`agtDeleteNcUnconfirmedTitle` / `agtDeleteNcUnconfirmed` / `agtDeleteNcUnconfirmedKeep` / `agtDeleteNcInvalidTitle` / `agtDeleteNcInvalid` / `agtDeleteNcStillDelete` / `agtDeleteNcQueryDegraded`（原 `agtDeleteNcQueryFail`，2026-12-04 语义改为「降级提示」）。
 
 > 仍保留的拦截：`resolveAgtPayLogDeleteGate` 返回 `forbid_issuing`（AGT `business_status==4` 开票中）时**依然拒绝删除** —— 票还没开完，删掉会留下未冲红的票。
-> 门禁查询（第一次 `obterAgtEstado`）失败时同样**不提供删除出口** —— 此时完全不知道该记录是否已开票，删除风险更高，改为提示「查询 AGT 状态失败，请稍后重试」。
+> 门禁查询失败的处理**已于 2026-12-04 调整**为「降级按本地记录状态判定」，不再无出口地堵死删除 —— 详见 §8.5。
 
 ### 8.4 覆盖缺口
 
@@ -436,6 +446,84 @@ business_status === 6
 | 其他收费单（`demand_note`） | ❌ 无 | `apis/admin.js:201` 注释写了 `source_type=user_pay_demand_note` 用法，但前端无任何调用 |
 | 形式发票（type=2） | ❌ 无 | 无 `invoice_status`/`cancel_*` 字段 |
 | 催缴单删除（`fb_del_user_payment`） | ❌ 无门禁 | `business-hall/index:291-297` 直接删，不查 AGT、不发 NC |
+
+### 8.5 `tr_obter_agt_estado` 查法契约与「删除 400」根因（2026-12-04）
+
+#### 8.5.1 现象
+
+在 `pages/financial-manager/bill-payment/index` 点删除图标，抓包看到：
+
+```
+POST /api/wx/tr/tr_obter_agt_estado
+{ "poll": 0, "poll_times": 0, "poll_interval": 0,
+  "user_pay_log_id": 186046, "document_type": "FT" }
+
+← 400 { "code": 400, "data": { "submission_id": null, "document_no": null, "document_type": null },
+       "desc": "request_id 不能为空（也可传 submission_id, 或 user_pay_log_id + document_type=NC）" }
+```
+
+**这个请求不是冲红接口**（冲红是 `POST /api/wx/tr/tr_issue_agt_credit_note`，只传 `user_pay_log_id` + `reason`），而是**冲红之前的删除门禁查询** `bill-payment/index.js:346`。
+
+#### 8.5.2 根因链
+
+| 环节 | 位置 | 问题 |
+|------|------|------|
+| ① 门禁查询按缴费记录查 | `bill-payment/index.js:346-349` | `obterAgtEstado({ user_pay_log_id: item.id, item, defaultType: 'FT' })` |
+| ② 票种被推断成 `FT` | `utils/util.js` `resolveAgtObterDocumentType` | 优先取 `item.agt_document_type \|\| item.document_type`（`item` 为空时落到 `defaultType:'FT'`） |
+| ③ 组合非法 | — | 后端只接受 `request_id` / `submission_id` / **`user_pay_log_id + document_type=NC`**，**不接受 `user_pay_log_id + FT`** → 400 |
+| ④ 400 被当成查询失败 | `bill-payment/index.js:350-354`（旧） | `.catch` 直接 `throw { desc: agtDeleteNcQueryFail }` → 整链 reject → **删除被完全堵死，且冲红接口根本没被调用** |
+
+> 即：用户看到的「参数传 FT」是**删除门禁**的票种推断问题，不是冲红请求本身的问题；冲红提交与冲红状态轮询（`document_type:'NC'`）一直是对的。
+
+#### 8.5.3 修复：查法统一由 `utils/util.js` 裁决
+
+`normalizeObterAgtEstadoParams()`（`utils/util.js:441-506`）改为**只输出后端认可的组合**，优先级 `request_id` → `submission_id` → `user_pay_log_id + document_type='NC'`：
+
+| 查法 | 触发条件 | 请求体 |
+|------|----------|--------|
+| `request_id` | 调用方显式传了 `request_id`，或缴费记录带 `agt_request_id` / `request_id` / `agt_requestId` | `{ request_id, document_type: <原票种> }` |
+| `submission_id` | 调用方传了 `submission_id`，或缴费记录带 `submission_id` / `agt_submission_id` | `{ submission_id, document_type: <原票种> }` |
+| `pay_log_nc` | 只剩 `user_pay_log_id` | `{ user_pay_log_id, document_type: 'NC' }` |
+
+新增 `data.ncQuery: true` 开关：**强制**走 NC 查法（冲红状态轮询用），避免以后误用缴费记录的票号。
+新增导出 `resolveAgtObterLookupForm(data)` → `'request_id' \| 'submission_id' \| 'pay_log_nc' \| 'none'`，供页面判断「这次查到的到底是不是本票种的状态」。
+
+各调用点修复后的实际请求体：
+
+| 调用点 | 位置 | 修复后查法 |
+|--------|------|-----------|
+| 删除门禁查询 | `bill-payment/index.js:346` | 有 `agt_request_id` → `request_id`；否则 `user_pay_log_id + NC` |
+| 冲红状态轮询 | `bill-payment/index.js:234-238` | `ncQuery:true` → `user_pay_log_id + NC`（行为不变） |
+| 开票后轮询 | `apis/admin.js:284-287` | `request_id`（行为不变） |
+| 营业厅查 AGT 状态 | `business-hall/user-pay-info/index.js:399` | 有 `request_id` → `request_id`；否则 `user_pay_log_id + NC` |
+| 恢复开票（先查后开） | `user-water-info/index.js:588-597` | 有 `request_id` → `request_id`；否则 `user_pay_log_id + NC` |
+
+> **新增护栏**：`user-pay-info` 用 `resolveAgtObterLookupForm` 判断 —— 若本次是 `pay_log_nc` 口径（拿到的是冲红/该缴费记录当前单据状态，未必是 FT/RG 发票本身），**不再断言「AGT 已通过 / 未通过」**，改显示 `agtStatusUnavailable`「AGT状态不可查」，避免把 NC 口径的结果误报成发票校验结论。
+
+#### 8.5.4 自测结果
+
+用 `vm.SourceTextModule` 加载 `utils/util.js` 后对 8 个调用场景做参数拼装断言（全部通过）：
+
+| 用例 | 期望请求体 | 结果 |
+|------|-----------|------|
+| 门禁（记录无 request_id） | `{user_pay_log_id, document_type:'NC'}` | ✅ |
+| 门禁（记录带 request_id） | `{request_id, document_type:'FT'}` | ✅ |
+| 冲红状态轮询 | `{user_pay_log_id, document_type:'NC'}` | ✅ |
+| 开票后按 request_id 轮询 | `{request_id, document_type:'FT'}` | ✅ |
+| 营业厅查状态（RG，无 request_id） | `{user_pay_log_id, document_type:'NC'}` | ✅ |
+| 恢复开票（只有缴费记录 ID） | `{user_pay_log_id, document_type:'NC'}` | ✅ |
+| 恢复开票（有 request_id） | `{request_id, document_type:'FT'}` | ✅ |
+| 营业厅查状态（带 request_id） | `{request_id, document_type:'FT'}` | ✅ |
+
+契约断言：对 `FT/FR/RG/FA` 四种票种逐一构造「只有 `user_pay_log_id`」的入参，**均未再出现 `user_pay_log_id + 非 NC`**。
+
+#### 8.5.5 残留风险（需与后端确认）
+
+| 项 | 说明 |
+|----|------|
+| `pay_log_nc` 口径的语义 | 后端未说明 `user_pay_log_id + NC` 返回的是「该缴费记录的当前 AGT 单据状态」还是「纯 NC 状态」。前端已做**保守处理**（不据此断言票种校验结论），但删除门禁仍以该结果 + 本地字段共同判定 |
+| 缴费记录是否带 `agt_request_id` | 若 `jc_user_pay_log` 不返回 AGT 请求号，则所有按缴费记录的查询都会落到 `pay_log_nc` 口径。**建议后端在缴费记录里回写 `agt_request_id` / `agt_document_no` / `agt_business_status`**，前端才能做精确查询 |
+| `document_type=FT` 查询发票状态 | 后端当前不支持按缴费记录 + 票种查发票，若业务需要「查这张缴费记录的 FT 状态」，需后端放开该组合 |
 
 ---
 
@@ -513,7 +601,7 @@ trUpPayDemandMote({type: 1, demand_note_id: item.id})
 | 接口 | 路径 | 用途 |
 |------|------|------|
 | 开票 | `tr_issue_agt_invoice` | `document_type` + `source_type` + `source_id` |
-| 查状态 | `tr_obter_agt_estado` | `request_id` / `user_pay_log_id` / `submission_id` + `document_type` |
+| 查状态 | `tr_obter_agt_estado` | 只认 `request_id` / `submission_id` / `user_pay_log_id + document_type='NC'`（**不支持 `user_pay_log_id + FT`**，见 §8.5） |
 | 冲红 | `tr_issue_agt_credit_note` | `user_pay_log_id` + `reason` |
 | 原始 | `sifphml.minfin.gov.ao/sigt/fe/v1/*` | `apis/agt.js` —— **应从前端移除**，见 P0-2 |
 
@@ -527,6 +615,8 @@ issueAgtCreditNote(data)                    // 冲红
 ```
 
 `issueAgtInvoiceThenQueryEstado` 默认参数（`apis/admin.js:231-233`）：间隔 **30s**、最多 **3 次**。
+
+> ⚠️ `obterAgtEstado(data)` **不要在页面里自行拼 `document_type`** —— 请求体统一由 `utils/util.js` 的 `normalizeObterAgtEstadoParams()` 裁决（`request_id` → `submission_id` → `user_pay_log_id + NC`），避免发出后端不接受的 `user_pay_log_id + FT` 组合（§8.5）。
 
 ### 10.3 三态判定（`utils/util.js`）
 
@@ -548,6 +638,8 @@ issueAgtCreditNote(data)                    // 冲红
 5. 从票号前缀推断（`FR `/`FR/`/`FR-` → FR，`FT ` → FT，`RG ` → RG）
 6. 双状态已完成且无独立票号 → `FR`
 7. 兜底 `FT`
+
+> 上述推断只用于「有 `request_id` / `submission_id` 时的附带票种」；按缴费记录查（只剩 `user_pay_log_id`）时票种强制为 `NC`（§8.5）。
 
 ### 10.5 幂等与重试
 
@@ -610,12 +702,53 @@ issueAgtCreditNote(data)                    // 冲红
 
 | 页面 | 取号顺序 | 票号标签 |
 |------|----------|----------|
-| `user-water-info` | AGT `document_no` → `form.agt_document_no`/`bill_invoice_code` → 水表 `user_payment[0].order_no` | 有 AGT 号才用 `Factura`/`Factura/Recibo`，否则回落 `Aviso de cobrança` |
+| `user-water-info` | AGT `document_no` → `form.agt_document_no`/`bill_invoice_code` → 水表 `user_payment[0].order_no` | 有 AGT 号才用 `Factura`/`Factura/Recibo`，否则回落 `Nota de cobrança` |
 | `user-total-info` | `agt_document_no` → `invoice_code`（`fb_user_info` 返回） | `Factura` / `Factura/Recibo` |
-| `business-hall/user-pay-info` | `item.invoice_number`/`receipt_number` → `fb_add_user_pay_log_number`（type 1 收据 / 2 发票） | `Ref. Recibo` |
+| `business-hall/user-pay-info` | `item.invoice_number`/`receipt_number` → `fb_add_user_pay_log_number`（type 1 收据 / 2 发票） | 发票：`Factura/Recibo N° {invoice_code}`；收据：`Recibo N° {invoice_code}` |
 | `adiantamento-water` | AGT `document_no` → `ctx.order_no` | `Factura Automatica` |
 | `user-parenType-info` | AGT `document_no` → 收款响应单号 → 收费单单号 → 收费单 `id` | AGT 号：`RG` 用 `Recibo N°`、其余用 `Factura N°`；本地号：`RG` 用 `Recibo N°`、FT/FR 用 `本地单号`/`N° local` |
-| `user-total-info`（FT 跳过 AGT 时） | 本地 `fb_add_user_pay_log_number`（type 2）的 `invoice_number` | `Ref. Recibo` |
+| `user-total-info`（FT 跳过 AGT 时） | 本地 `fb_add_user_pay_log_number`（type 2）的 `invoice_number` | 发票：`Factura N°`（`invoiceInfo_invoice_code`）；收据：`Recibo N° {invoice_code}` |
+| `userInfoDetails` | `selectPrintInfo.invoice_code`（缴费记录） | 催缴单：`Nota de cobrança N° {order_no}`；收据：`Recibo N° {invoice_code}` |
+
+**2026-12-04 取消「Ref. Recibo」行，改为在原位置打印订单号**：原 10 处「`Ref. Recibo: {号码}`」独立成行（`userInfoDetails` ×2、`user-total-info` ×2、`business-hall/user-pay-info` ×6，含借项通知单 NOTA DE DÉBITO ×2）已全部移除；**同一行位置改为打印订单号 `N° Ordem: {order_no}`**（7 个打印位，覆盖原全部 10 条分支）。**取号调用 `fb_add_user_pay_log_number` 保留** —— 它同时负责把记录标记为「收据/发票已开具」，跳过会导致状态永远停留在未开具、可无限重复打印。
+
+新增 `utils/util.js` → `resolvePrintOrderNo(...sources)`：按传入顺序从对象 / 数组里取第一个非空 `order_no`（兼容 `orderNo` / `order_number`，过滤 `null` / `undefined` / 空白）。
+
+各打印位的订单号来源：
+
+| 打印位 | 位置 | 订单号来源（按优先级） |
+|--------|------|------------------------|
+| 收据小票 | `userInfoDetails/index.js:576` | `that.data.infoData`（缴费单列表）→ `selectPrintInfo`（缴费记录） |
+| 发票小票 | `user-total-info/index.js:911` | `that.data.print_order_no`（在 `getUserBluetoolthInfoData` 里由 `user_payment_info` → `user_payment` 解析后写入页面数据） |
+| 收据小票 | `user-total-info/index.js:937` | 同上 |
+| 收据小票 | `user-pay-info/index.js:675` | `that.data.infoData`（缴费单列表）→ `that.data.item`（缴费记录） |
+| 发票小票 | `user-pay-info/index.js:722` | 同上 |
+| 借项通知单（NOTA DE DÉBITO） | `user-pay-info/index.js:1113,1151` | `that.data.infoData` → `datainfo`（= `this.data.item`） |
+
+> 取不到订单号时该行留空（小票其余内容与单据号不受影响），不会出现 `N° Ordem:` 空值。
+
+移除后各类小票仍然保有单据号（不存在「无号小票」）：
+
+| 小票 | 保留的单据号 | 位置 |
+|------|--------------|------|
+| 收据小票（`userInfoDetails`） | `Recibo N°: {invoice_code}` + `N° Ordem: {order_no}` | `userInfoDetails/index.js:464,576` |
+| 收据小票（`user-total-info`） | `Recibo N°: {invoice_code}` + `N° Ordem: {order_no}` | `user-total-info/index.js:1104,937` |
+| 收据小票（`user-pay-info`） | `Recibo N° {invoice_code}` + `N° Ordem: {order_no}` | `user-pay-info/index.js:875,675` |
+| 发票小票（`user-total-info`） | `${facturaTitle} N°: {printInvoiceNo}` + `N° Ordem: {order_no}` | `user-total-info/index.js:1065-1067,911` |
+| 发票小票（`user-pay-info`） | `Factura/Recibo N° {invoice_code}` + `N° Ordem: {order_no}` | `user-pay-info/index.js:924-926,722` |
+| 借项通知单（NOTA DE DÉBITO） | `NOTA DE DÉBITO Nº: {invoice_code}` + `N° Ordem: {order_no}` | `user-pay-info/index.js` `cancelFatura_N` / `cancelReceipt_N` |
+
+#### 订单号（`order_no`）字段核查结论
+
+**有**，且是现成字段，无需后端新增：
+
+| 记录 | 来源接口 | 字段路径 | 代码证据 |
+|------|----------|----------|----------|
+| **催缴单** `user_payment` | `fb_user_info` | `user_payment[i].order_no` | 4 处小票打印**实际读取并打印**：`userInfoDetails/index.js:367`（`Nota de cobrança N°: {order_no}`）、`query-water/pay/print-info/index.js:457`、`business-hall/index/index.js:474`、`user-water-info/index.js:985` |
+| **缴费记录** `user_pay_log` | `jc_user_pay_log` / `jc_del_user_pay_log` / `fb_user_pay_item` | `order_no` | 列表主键用法：`financial-manager/bill-payment/index.wxml:21,54`、`financial-manager/search-account/index.wxml:22,56,90`、`business-hall/index/index.wxml:24`（均 `wx:key="order_no"`）；详情页 `business-hall/user-pay-info/index.wxml:8-11` 原有「订单号：{{infoData.order_no}}」（该行已被注释） |
+| 抄表/收款确认响应 | `fb_wm_reading`、收款接口 | `res.data.data.order_no` | `query-water/pay/confirm-info/index.js:157`、`query-water/adiantamento-water/index.js:154` |
+
+> 「其他收费单」`pay_demand_note`（`other-invoices` 页）**没有** `order_no`，其单号是 `proforma_number`（见 §10.9 本地单号一行）。
 
 **2026-12-03 修复（P1-15）**：`user-parenType-info` 原先只取 `that.data.agt_document_no`，未接 AGT 时 `docLine` 恒为空串 → **小票完全没有票号行**；且该页 type=1 的所有打印路径都经 `issueAgtInvoiceThenPrint()`，AGT 不可用时**一张小票都打不出来**。本次补齐：
 
@@ -669,7 +802,7 @@ issueAgtCreditNote(data)                    // 冲红
 | `business-hall/user-pay-info` | `tr_issue_agt_invoice` / `tr_obter_agt_estado` | FT（重提） | 补打发票/收据 |
 | `financial-manager/bill-payment` | `tr_obter_agt_estado` / `tr_issue_agt_credit_note` / `jc_del_user_pay_log` | NC（冲红） | — |
 | `query-water/other-invoices` | `tr_create_pay_demand_note` / `tr_up_pay_demand_note` | ❌ | 本地 Factura-proforma |
-| `query-water/pay/print-info` | `fb_bill_receipt` | ❌（开 FT 已删除） | 催缴单（Aviso de cobrança） |
+| `query-water/pay/print-info` | `fb_bill_receipt` | ❌（开 FT 已删除） | 催缴单（Nota de cobrança） |
 | `query-water/adiantamento-water` | `fb_bill_receipt` / `tr_issue_agt_invoice` | **FA**（预付款发票） | Factura Automatica + QR |
 
 ### 11.3 后端接口速查
@@ -706,6 +839,7 @@ issueAgtCreditNote(data)                    // 冲红
 | **P0-3** | ~~`customer_tax_id` 硬编码 `999999999`，且入参被完全忽略~~ → ✅ **已于 2026-12-03 改为取水表 NIF** | 原 4 处硬编码：`user-water-info` / `user-total-info` 的本地 `resolveAgtCustomerTaxId`（直接 `return '999999999'`，形参未用）、`user-pay-info`、`user-parenType-info`<br>现统一走 `utils/util.js` → `resolveAgtCustomerTaxId(meter, explicitTaxId)` + `utils/agtCustomerTaxId.js` → `fetchAgtCustomerTaxId({wm_no, meter, explicitTaxId})` | 优先级：**显式入参 > 水表 NIF（`meter.nif` / `meter.user_card`）> `999999999` 占位**。本地拿不到 meter 时按 `wm_no` 调 `fb_user_info` 取 `water_meter.user_card`。全项目已无硬编码 `'999999999'` |
 | **P0-4** | **`source_id` 三套口径，开票可能挂错单** | `user-pay-info/index.js` → `item.id \|\| from.id`<br>`user-water-info/index.js` → `form.up_id \|\| form.id`（未收款）/ 支付记录 id（收款后）<br>（原 `print-info/index.js:290` → `form.up_id` 随 P1-13 清理） | 若 `tr_bill_list` 的 `id` ≠ `up_id`，票会开到错误的缴费记录上；且同一笔单在"未收款开票"与"收款后开票"时 source_id 不同源。`docs/invoice-logic.md:422` 已记录该疑点但未收敛。剩余风险面收敛为 2 处 |
 | **P0-5** | ~~批量开票页 `quick-factura` 无任何入口，生产环境不可达~~ → ✅ **已于 2026-12-03 删除** | 已删除：`pages/query-water/quick-factura/`（4 个文件）、`app.json` 路由、`lang/zh.js`/`lang/en.js` 的 `quickFactura` 语言包、`apis/admin.js:106,136` 注释 | 删除无损（原页本就无入口）。**但批量 FT 能力随之消失**，需与业务确认是否接受；「先开票后收款 FT」现仅剩 `user-pay-info` 的重提一条路径，且该路径自身有 P1-3 缺陷 |
+| **P0-6** | ~~「删除缴费记录」门禁查询发 `user_pay_log_id + document_type=FT`，后端 400 → 删除被完全堵死、冲红接口从未被调用~~ → ✅ **已于 2026-12-04 修复** | `bill-payment/index.js:346`（门禁查询）→ `utils/util.js` `normalizeObterAgtEstadoParams()` / `resolveAgtObterDocumentType()` 推断出 `FT`<br>后端 400 原文：`request_id 不能为空（也可传 submission_id, 或 user_pay_log_id + document_type=NC）` | 后端只认 `request_id` / `submission_id` / `user_pay_log_id + document_type=NC`；原前端发出 `user_pay_log_id + FT` → 400 → 旧 `.catch` 直接 `throw` → **缴费记录 100% 删不掉**，且已开票的记录无法走冲红（留下未冲红的票）。现查法统一由 `normalizeObterAgtEstadoParams` 裁决（§8.5），门禁查询失败改为降级按本地记录状态判定 |
 
 ### P1 —— 建议本迭代内处理
 
@@ -743,6 +877,7 @@ issueAgtCreditNote(data)                    // 冲红
 | **P2-9** | `lang/en.js` 为葡萄牙语，但 `bill-payment` 的取消原因为硬编码葡语字面量（未国际化） | `bill-payment/index.js:340-345` |
 | **P2-10** | ~~`business-hall/historical` 页在 `app.json` 注册但无任何入口（死页面）~~ → ✅ 已删除 | 原 `app.json:16`；连同专属接口 `fb_user_pay_log` / `fb_del_user_pay_log` 一并移除 |
 | **P2-11** | **`user-pay-info` 页 2 个 handler 在 JS 中不存在**（全页 WXML↔JS 绑定交叉校验发现） | `business-hall/user-pay-info/index.wxml:30` `handleReading` / `handleInputMoney`<br>→ `user-pay-info/index.js` 中均无定义 | 该字段为 `readonly`，实际影响很小；但会持续在控制台报 handler 缺失告警。既有缺陷，非本次清理引入 |
+| **P2-12** | **后端 `tr_obter_agt_estado` 查法契约未成文**（前端只能靠 400 报错反推） | 后端侧；前端已按 §8.5 固化裁决<br>待确认：① `user_pay_log_id + document_type=NC` 返回的是「该缴费记录当前 AGT 单据状态」还是「纯 NC 状态」；② `jc_user_pay_log` 是否回写 `agt_request_id` / `agt_document_no` / `agt_business_status` | ① 若只返回 NC 状态，则所有按缴费记录的查询都拿不到 FT/FR/RG 发票状态，门禁只能靠本地字段兜底；② 若不回写 `agt_request_id`，前端无法走 `request_id` 精确查法，所有查询都会落到 NC 口径。建议后端补齐这两项 |
 
 ---
 
@@ -782,6 +917,7 @@ issueAgtCreditNote(data)                    // 冲红
 5. `user-pay-info.canIssueAgtFtByItem()` 增加 `isFrCombinedIssued()` 排除 —— 删除 quick-factura 后这是唯一 FT 门禁，必须修。
 6. `demand_note` 删除接入 AGT 门禁（复用 `resolveAgtPayLogDeleteGate` 的思路，新增 `source_type='user_pay_demand_note'` 分支），并确认后端在 `tr_issue_agt_credit_note` 是否已支持 `demand_note_id`。
 7. 与后端确认冲红状态字段的稳定契约（`agt_business_status` / `credit_note_ok` / `nc_ok` 至少一个必返），并补充"后端未返回字段"的降级策略，避免删除被永久阻塞。
+8. **与后端敲定 `tr_obter_agt_estado` 查法契约并成文**（P2-12）：① `user_pay_log_id + document_type=NC` 的返回语义；② `jc_user_pay_log` 回写 `agt_request_id` / `agt_document_no` / `agt_business_status`；③ 是否放开 `user_pay_log_id + FT`。前端已按 §8.5 固化裁决并加降级保护，但精确查法依赖后端配合。
 
 **第 3 批（业务补齐，1–2 天）**
 8. ~~明确"形式发票 PE"的定位~~ → ✅ **已确认：PF 编号、不走 AGT**（P1-8 票号标签已改正）。剩余待办：为形式发票补可删除/作废路径（当前因强制 `pay_status=1` 而永久不可删）。
@@ -795,4 +931,4 @@ issueAgtCreditNote(data)                    // 冲红
 
 ---
 
-*本报告基于代码静态通读产出，未执行运行时/联调验证；涉及后端契约的结论（P0-4、P1-5、P1-6）需与后端对齐后最终确认。*
+*本报告基于代码静态通读产出；§8.5 的查法裁决已用参数拼装自测（8 用例 + 契约断言）验证，但**未做线上联调**（生产接口需登录态，`tr_obter_agt_estado` 直连返回 401）。涉及后端契约的结论（P0-4、P0-6、P1-5、P1-6、P2-12）需与后端对齐后最终确认。*

@@ -2,7 +2,7 @@
 const app = getApp()
 console.log(new Date().getDay())
 let lang = app.globalData.lang
-const {wxAsyncApi,fmoney,parseMoneyNumber,judgmentData,handleTimeValue,isAgtValidationPassed,isAgtValidationPending,getAgtValidationErrors,mergeAgtDocumentNo,extractAgtRequestId,isAgtFtSkipped} = require('./../../utils/util')
+const {wxAsyncApi,fmoney,parseMoneyNumber,judgmentData,handleTimeValue,isAgtValidationPassed,isAgtValidationPending,getAgtValidationErrors,mergeAgtDocumentNo,extractAgtRequestId,isAgtFtSkipped,resolvePrintOrderNo} = require('./../../utils/util')
 const blueToolth = require('./../../utils/bluetoolth')
 //只需要引用encoding.js,注意路径
 var encoding = require("./../../utils/encoding.js")
@@ -104,6 +104,7 @@ Page({
     is_yujiao: '', // 'automatica' 预缴
     pay_log_id: '',
     up_id: '',
+    print_order_no: '', // 小票订单号（催缴单号）
     price: 0,
     fromOtherAmount: false,
     fromMeterReadingFr: false,
@@ -898,13 +899,7 @@ Factura Automatica`,
       }
       let info = [];
       if (print_type == 'invoiceInfo') {
-        const refNo = isOtherAmountFr
-          ? (res.data.receipt_number || res.data.invoice_number)
-          : (res.data.invoice_number || res.data.receipt_number)
-        const invoiceInfo_number = `
-Ref. Recibo: ${refNo}
-`;
-        that.setData({ invoiceInfo_number })
+        // 原「Ref. Recibo」位置改为打印订单号（催缴单号）；发票号已在 invoiceInfo_invoice_code 上
         info = [
           ...blueToolth.printCommand.clear,
           ...blueToolth.printCommand.center,
@@ -913,7 +908,7 @@ Ref. Recibo: ${refNo}
           ...blueToolth.printCommand.ct_zc,
           ...arrEncoderCopy(that.data.invoiceInfo_title_1),
           ...arrEncoderCopy(that.data.invoiceInfo_invoice_code),
-          ...arrEncoderCopy(invoiceInfo_number),
+          ...arrEncoderCopy(that.data.print_order_no ? `N° Ordem: ${that.data.print_order_no}\n` : ''),
           ...blueToolth.printCommand.left,
           ...arrEncoderCopy(that.data.invoiceInfo_CustomerData),
           ...blueToolth.printCommand.center,
@@ -931,10 +926,7 @@ Ref. Recibo: ${refNo}
         info = maybeAppendAgtInvoiceQr(info, that.data)
       }
       if (print_type == 'receiptInfo') {
-        const receiptInfo_number = `
-Ref. Recibo: ${res.data.receipt_number}
-`;
-        that.setData({ receiptInfo_number })
+        // 原「Ref. Recibo」位置改为打印订单号（催缴单号）
         info = [
           ...blueToolth.printCommand.clear,
           ...blueToolth.printCommand.center,
@@ -942,7 +934,7 @@ Ref. Recibo: ${res.data.receipt_number}
           ...arrEncoderCopy(that.data.receiptInfo_title),
           ...blueToolth.printCommand.ct_zc,
           ...arrEncoderCopy(that.data.receiptInfo_title_1),
-          ...arrEncoderCopy(receiptInfo_number),
+          ...arrEncoderCopy(that.data.print_order_no ? `N° Ordem: ${that.data.print_order_no}\n` : ''),
           ...blueToolth.printCommand.left,
           ...arrEncoderCopy(that.data.receiptInfo_historyData),
           ...blueToolth.printCommand.center,
@@ -1046,6 +1038,12 @@ Ref. Recibo: ${res.data.receipt_number}
       }
       // 发票号：优先 AGT document_no
       const printInvoiceNo = that.data.agt_document_no || that.data.invoice_code || ''
+      // 订单号（催缴单号）：小票在原「Ref. Recibo」位置打印
+      const printOrderNo = resolvePrintOrderNo(
+        that.data.user_payment_info,
+        userBluetoolthInfoData.user_payment
+      )
+      that.setData({ print_order_no: printOrderNo })
       const payDocType = (that.data.payDocType || '').toUpperCase()
       let facturaTitle = 'Factura/Recibo'
       if (payDocType === 'FT' || String(printInvoiceNo).indexOf('FT ') === 0) {
@@ -1063,7 +1061,7 @@ Comunicação de Roturas941648999
 Email info.epasksagmail.com
 `;
       let invoiceInfo_invoice_code = `
-${facturaTitle} N° ${printInvoiceNo}
+${facturaTitle} N°: ${printInvoiceNo}
 `;
 
       let invoiceInfo_CustomerData = `
@@ -1112,7 +1110,7 @@ ${date.time}
 Empresa Publica de Aguas e Saneamento do Cuanza Su7Sul Sul EP
 Avenida 14 de Abril. N° 15-zona 1 Sumbe- Cuanza-Sul
 NIF: 5601022917
-Recibo N° ${that.data.invoice_code}
+Recibo N°: ${that.data.invoice_code}
 ORIGINAL
 Nome: ${userBluetoolthInfoData.water_meter.wm_name}
 Contribuinte: ${userBluetoolthInfoData.water_meter.user_card}`;

@@ -160,13 +160,21 @@ export const issueAgtInvoice = (data) => {
  * 查询 AGT 校验状态（obterEstado）
  * POST /api/wx/tr/tr_obter_agt_estado
  *
- * 三选一传参（优先 request_id）：
+ * ⚠️ 后端只认三种查法（报错原文："request_id 不能为空（也可传 submission_id, 或
+ *    user_pay_log_id + document_type=NC）"）：
+ *   1) request_id      —— 首选
+ *   2) submission_id
+ *   3) user_pay_log_id + document_type='NC'
+ * 传 user_pay_log_id + FT/FR/RG 会被判 400；查法由
+ * `utils/util.js` 的 `normalizeObterAgtEstadoParams` 统一裁决，这里不要自行拼装。
+ *
  * @param {string} [data.request_id]       AGT 提交后的 requestID
- * @param {number} [data.user_pay_log_id]  缴费支付记录 ID
+ * @param {number} [data.user_pay_log_id]  缴费支付记录 ID（仅可与 document_type='NC' 搭配）
  * @param {number} [data.submission_id]    本地 submission ID
- * @param {string} [data.document_type]    FT / FR / FA / RG；冲红结果查询传 NC
- * @param {Object} [data.item]             仅前端：用于推断 document_type，不会提交后端
+ * @param {string} [data.document_type]    FT / FR / FA / RG；按缴费记录查时固定为 NC
+ * @param {Object} [data.item]             仅前端：用于推断 document_type / 取 request_id，不会提交后端
  * @param {string} [data.defaultType]        推断失败时的默认票种，默认 FT
+ * @param {boolean} [data.ncQuery]           true：强制走 NC 查法（冲红状态轮询）
  *
  * 关注返回：invoice_ok / validation_status(V|I|null) / rate_limited / document_no
  */

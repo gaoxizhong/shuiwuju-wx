@@ -390,13 +390,13 @@ Page({
       printInfo: `
 ${stime} —— ${etime}
 --------------------------------
-Aviso de cobrança: ${tj.a} Un / ${tj.a1} kZ
+Nota de cobrança: ${tj.a} Un / ${tj.a1} kZ
 Facura/recibo:     ${tj.b} Un
 Recibo:            ${tj.c} Un
 Total:             ${tj.d} kZ 
 --------------------------------
 Outros itens de cobrança:
-Aviso de cobrança: ${tj.e} Un 
+Nota de cobrança: ${tj.e} Un 
 Facura/recibo:     ${tj.f} Un
 Valor total:       ${tj.g} kZ 
 Valor a pagar:     ${tj.h} kZ

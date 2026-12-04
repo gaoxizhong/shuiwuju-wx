@@ -454,7 +454,7 @@ Factura Automatica`,
       let household_num = userBluetoolthInfoData.water_meter.household_num; // 供用水表户数；
       let average_pairce = userBluetoolthInfoData.user_payment[0]?userBluetoolthInfoData.user_payment[0].price/household_num.toFixed(2) : userBluetoolthInfoData.water_meter.user_bal/household_num.toFixed(2);  // 平均户数费用
 
-      const docLine = `Aviso de cobrança N° ${userBluetoolthInfoData.user_payment[0] ? userBluetoolthInfoData.user_payment[0].order_no : ''}`
+      const docLine = `Nota de cobrança N°: ${userBluetoolthInfoData.user_payment[0] ? userBluetoolthInfoData.user_payment[0].order_no : ''}`
 
       that.setData({
         printInfo_title: `EPASKS-E.P.`,

@@ -356,8 +356,8 @@ Factura Automatica`,
     const agtNo = that.data.agt_document_no || ''
     const orderNo = ctx.order_no || ''
     const docLine = agtNo
-      ? `${that.data.lang.faDocTitle} N° ${agtNo}`
-      : `Aviso N° ${orderNo}`
+      ? `${that.data.lang.faDocTitle} N°: ${agtNo}`
+      : `Nota de cobrança N°: ${orderNo}`
     const totalMoney = that.data.total_money || (userBluetoolthInfoData.user_payment[0] && userBluetoolthInfoData.user_payment[0].price) || ''
     const reading = that.data.reading
     const totalWater = that.data.total_water || ctx.total_water || ''

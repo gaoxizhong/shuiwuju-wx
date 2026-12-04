@@ -234,6 +234,7 @@ Page({
       return obterAgtEstado({
         user_pay_log_id: userPayLogId,
         document_type: 'NC',
+        ncQuery: true,   // 冲红状态轮询：后端只认 user_pay_log_id + document_type=NC
       }).then((estadoRes) => {
         count += 1
         if (isAgtPayLogRedInkDone(payLogItem, estadoRes)) {
@@ -342,16 +343,19 @@ Page({
       title: lang.message.loading,
       mask: true,
     })
+    let agtQueryFailed = false
     return obterAgtEstado({
       user_pay_log_id: item.id,
       item,
       defaultType: 'FT',
     }).catch((err) => {
-      // 门禁查询失败：状态未知，不能贸然删除，提示稍后重试
-      console.log('删除门禁查询 AGT 状态失败', err)
-      throw { desc: oi.agtDeleteNcQueryFail || oi.agtDeleteNcFail }
+      // 门禁查询失败：降级为「仅按本地缴费记录状态判定」，不再直接堵死删除。
+      // 本地已开票 → 仍走冲红；本地无票 → 直接删（与既有门禁语义一致）。
+      console.log('删除门禁查询 AGT 状态失败，降级为本地状态判定', err)
+      agtQueryFailed = true
+      return null
     }).then((estadoRes) => {
-      const gate = resolveAgtPayLogDeleteGate(item, estadoRes)
+      const gate = resolveAgtPayLogDeleteGate(item, agtQueryFailed ? null : estadoRes)
       if (gate === 'forbid_issuing') {
         wx.hideLoading()
         wx.showToast({
@@ -379,7 +383,12 @@ Page({
     }).then(() => that.delPayLogRecord(item)).then((res) => {
       wx.hideLoading()
       if (res && res.code == 200) {
-        wx.showToast({ title: lang.message.success })
+        // AGT 状态查不到时（已按本地记录状态降级处理）要在结果里说明
+        wx.showToast({
+          title: agtQueryFailed ? oi.agtDeleteNcQueryDegraded : lang.message.success,
+          icon: 'none',
+          duration: 3000,
+        })
         that.removePayLogFromList(index)
       } else if (res) {
         wx.showToast({ title: res.desc, icon: 'none' })

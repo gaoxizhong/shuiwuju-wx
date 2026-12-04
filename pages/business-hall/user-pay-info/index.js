@@ -20,6 +20,8 @@ const {
   extractAgtRequestId,
   getAgtValidationErrors,
   isAgtRegistarUnauthorized,
+  resolveAgtObterLookupForm,
+  resolvePrintOrderNo,
 } = require('../../../utils/util')
 const {
   getUserPayItemDetail,
@@ -390,6 +392,15 @@ Page({
     }
     const agtTextKey = isReceipt ? 'agt_receipt_status_text' : 'agt_status_text'
     const defaultType = isReceipt ? 'RG' : 'FT'
+    // 后端只允许 request_id / submission_id / user_pay_log_id+NC 三种查法；
+    // 没有 request_id 时只能按 NC 口径查，拿到的不是本票种（FT/RG）发票状态，不能下校验结论
+    const lookupForm = resolveAgtObterLookupForm({
+      user_pay_log_id: payLogId,
+      item,
+      defaultType,
+      document_type: defaultType,
+    })
+    const isNcForm = lookupForm === 'pay_log_nc'
     that.setData({ querying_agt: true })
     wx.showLoading({
       title: oiLang.agtLoading || lang.agtPendingStatus,
@@ -411,6 +422,17 @@ Page({
         that.setData(patch)
         wx.showToast({
           title: oiLang.agtRateLimit || lang.agtPendingStatus,
+          icon: 'none',
+          duration: 3000,
+        })
+        return
+      }
+      if (isNcForm) {
+        // 只查到冲红口径的状态，不据此断言本票「已通过 / 未通过」
+        patch[agtTextKey] = lang.agtStatusUnavailable
+        that.setData(patch)
+        wx.showToast({
+          title: lang.agtStatusUnavailable,
           icon: 'none',
           duration: 3000,
         })
@@ -642,8 +664,7 @@ Page({
     let print_type = that.data.print_type;
     let status_type = that.data.status_type;
     let info = [];
-    const buildReceiptInfo = (receiptInfo_number) => {
-      that.setData({ receiptInfo_number })
+    const buildReceiptInfo = (orderNo) => {
       return [
         ...blueToolth.printCommand.clear,
         ...blueToolth.printCommand.center,
@@ -651,7 +672,7 @@ Page({
         ...arrEncoderCopy(that.data.receiptInfo_title),
         ...blueToolth.printCommand.ct_zc,
         ...arrEncoderCopy(that.data.receiptInfo_title_1),
-        ...arrEncoderCopy(receiptInfo_number),
+        ...arrEncoderCopy(orderNo ? `N° Ordem: ${orderNo}\n` : ''),
         ...blueToolth.printCommand.left,
         ...arrEncoderCopy(that.data.receiptInfo_historyData),
         ...blueToolth.printCommand.center,
@@ -668,10 +689,11 @@ Page({
     }
     if (print_type == 'receiptInfo' && !status_type) {
       let item = that.data.item;
+      // 原「Ref. Recibo」位置改为打印订单号（催缴单号）
+      const orderNo = resolvePrintOrderNo(that.data.infoData, item)
+      // 取号仍要调用（用于标记收据已开具 + 留档）
       if (item.receipt_number) {
-        info = buildReceiptInfo(`
-Ref. Recibo: ${item.receipt_number}
-`)
+        info = buildReceiptInfo(orderNo)
         console.log('开始打印，蓝牙 writeBLECharacteristicValue...')
         that.writeBLECharacteristicValue(p, info, 1)
         return
@@ -679,17 +701,17 @@ Ref. Recibo: ${item.receipt_number}
       addUserPayLogNumber({
         id: item.id,
         type: 1
-      }).then(res => {
-        info = buildReceiptInfo(`
-Ref. Recibo: ${res.data.receipt_number}
-`)
+      }).then(() => {
+        info = buildReceiptInfo(orderNo)
         that.writeBLECharacteristicValue(p, info, 1)
       })
       return
     }
     if (print_type == 'invoiceInfo' && !status_type) {
       let item = that.data.item;
-      const buildInvoiceInfo = (invoiceInfo_number) => [
+      // 原「Ref. Recibo」位置改为打印订单号（催缴单号）；发票号已在 invoiceInfo_invoice_code 上
+      const orderNo = resolvePrintOrderNo(that.data.infoData, item)
+      const buildInvoiceInfo = (orderNo) => [
         ...blueToolth.printCommand.clear,
         ...blueToolth.printCommand.center,
         ...blueToolth.printCommand.ct,
@@ -697,7 +719,7 @@ Ref. Recibo: ${res.data.receipt_number}
         ...blueToolth.printCommand.ct_zc,
         ...arrEncoderCopy(that.data.invoiceInfo_title_1),
         ...arrEncoderCopy(that.data.invoiceInfo_invoice_code),
-        ...arrEncoderCopy(invoiceInfo_number),
+        ...arrEncoderCopy(orderNo ? `N° Ordem: ${orderNo}\n` : ''),
         ...blueToolth.printCommand.left,
         ...arrEncoderCopy(that.data.invoiceInfo_CustomerData),
         ...blueToolth.printCommand.center,
@@ -713,19 +735,15 @@ Ref. Recibo: ${res.data.receipt_number}
         ...blueToolth.printCommand.enter
       ]
       if (item.invoice_number) {
-        info = buildInvoiceInfo(`
-Ref. Recibo: ${item.invoice_number}
-`)
+        info = buildInvoiceInfo(orderNo)
         that.writeBLECharacteristicValue(p, info, 1)
         return
       }
       addUserPayLogNumber({
         id: item.id,
         type: 2
-      }).then(res => {
-        info = buildInvoiceInfo(`
-Ref. Recibo: ${res.data.invoice_number}
-`)
+      }).then(() => {
+        info = buildInvoiceInfo(orderNo)
         that.writeBLECharacteristicValue(p, info, 1)
       })
       return
@@ -1050,7 +1068,9 @@ ${date.time}
   onConfirmType1Select(e){
     let that = this;
     let valueinfo = e.detail.value;
-    let datainfo = this.data.item; 
+    let datainfo = this.data.item;
+    // 订单号（催缴单号）：原「Ref. Recibo」位置改为打印订单号
+    const orderNo = resolvePrintOrderNo(that.data.infoData, datainfo)
     let status_type = that.data.status_type;
     let date = handleTimeValue();
     if( !that.data.is_return ){
@@ -1090,7 +1110,7 @@ Tel: 941648993 / 942626722
             cancelFatura_N:`
 NOTA DE DÉBITO Nº: ${datainfo.invoice_code}
 Data: ${datainfo.pay_time.split(" ")[0]}
-Ref. Recibo: ${datainfo.invoice_number}
+${orderNo ? `N° Ordem: ${orderNo}` : ''}
 --------------------------------
     `,
             cancelFatura_info: `
@@ -1128,7 +1148,7 @@ Tel: 941648993 / 942626722
             cancelReceipt_N:`
 NOTA DE DÉBITO Nº: ${datainfo.invoice_code}
 Data: ${datainfo.pay_time.split(" ")[0]}
-Ref. Recibo: ${datainfo.receipt_number}
+${orderNo ? `N° Ordem: ${orderNo}` : ''}
 --------------------------------
     `,
             cancelReceipt_info: `
