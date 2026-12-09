@@ -544,10 +544,10 @@ Page({
           title: otherInvoices.agtIssueFail,
           content: `${otherInvoices.agtFailPrintAnyway || otherInvoices.agtPendingPrintConfirm}\n${otherInvoices.agtInvoiceNo}: ${documentNo}`,
           showCancel: true,
-          confirmText: lang.dialog.confirmText,
-          cancelText: otherInvoices.printAnywayBtn || otherInvoices.printAnyway,
+          confirmText: otherInvoices.printAnywayBtn || otherInvoices.printAnyway,
+          cancelText: (lang.dialog || {}).cancelText || 'Cancel',
           success: (r) => {
-            if (r.cancel) {
+            if (r.confirm) {
               doPrint(documentNo)
             } else {
               finishFail()

@@ -413,11 +413,10 @@ Page({
         title: otherInvoices.agtFailTitle,
         content: (failContent.slice(0, 320) + '\n\n' + that.buildLocalPrintHint()).slice(0, 500),
         showCancel: true,
-        confirmText: lang.dialog.confirmText,
-        cancelText: otherInvoices.printAnywayBtn || otherInvoices.printAnyway,
+        confirmText: otherInvoices.printAnywayBtn || otherInvoices.printAnyway,
+        cancelText: lang.dialog.cancelText,
         success: (r) => {
-          // AGT 不可用时，仍可用本地单号打印小票
-          if (r.cancel) {
+          if (r.confirm) {
             that.getUserBluetoolthInfoData(that.blueToothPrint)
           }
         }
@@ -429,11 +428,10 @@ Page({
         title: otherInvoices.agtFailTitle,
         content: ((e.desc || e.msg || that.formatAgtResultForDisplay(e)) + '\n\n' + that.buildLocalPrintHint()).slice(0, 500),
         showCancel: true,
-        confirmText: lang.dialog.confirmText,
-        cancelText: otherInvoices.printAnywayBtn || otherInvoices.printAnyway,
+        confirmText: otherInvoices.printAnywayBtn || otherInvoices.printAnyway,
+        cancelText: lang.dialog.cancelText,
         success: (r) => {
-          // AGT 不可用时，仍可用本地单号打印小票
-          if (r.cancel) {
+          if (r.confirm) {
             that.getUserBluetoolthInfoData(that.blueToothPrint)
           }
         }
