@@ -20,15 +20,16 @@ const {
   extractAgtRequestId,
   getAgtValidationErrors,
   isAgtRegistarUnauthorized,
-  resolveAgtObterLookupForm,
   resolvePrintOrderNo,
+  isFrCombinedIssued,
+  isAgtDocumentFr,
+  isRgAgtIssued,
+  getAgtDocStatuses,
+  mergePayLogItemFromAgtObter,
 } = require('../../../utils/util')
 const {
   getUserPayItemDetail,
   getUserBluetoolthInfoData,
-  setReceiptStatus,
-  setInvoiceStatus,
-  addUserPayLogNumber
 } = require('../../../apis/water')
 import {
   obterAgtEstado,
@@ -89,6 +90,9 @@ Page({
     status_type: '',
     agt_status_text: '',
     agt_receipt_status_text: '',
+    agt_fr_status_text: '',
+    agt_nc_status_text: '',
+    agtDocRows: [],
     querying_agt: false,
     submitting_agt_ft: false,
     canIssueAgtFt: false,
@@ -142,7 +146,161 @@ Page({
       })
     }
     this.syncCanIssueAgtFt(item)
+    this.refreshAgtDocStatusPanel()
     this.getUserPayItemDetail(id)
+  },
+
+  mapPayLogFieldStatus(item, field) {
+    const langUi = this.data.lang || {}
+    const it = item || {}
+    const cancelled = field === 'receipt'
+      ? !!it.cancel_receipt_number
+      : !!it.cancel_invoice_number
+    if (cancelled) {
+      return { text: langUi.yqx_status || '', tone: 'muted' }
+    }
+    const raw = field === 'receipt' ? it.receipt_status : it.invoice_status
+    const s = Number(raw)
+    const map = {
+      1: { text: field === 'receipt' ? langUi.wkj_receipt_status : langUi.wkj_status, tone: 'warn' },
+      2: { text: langUi.ykj_status, tone: 'ok' },
+      3: { text: langUi.bk_status, tone: 'muted' },
+      4: { text: langUi.kjz_status, tone: 'pending' },
+      5: { text: langUi.kjsb_status, tone: 'error' },
+      6: { text: langUi.ncDone || langUi.yqx_status, tone: 'muted' },
+    }
+    return map[s] || { text: langUi.wkj_status || '', tone: 'warn' }
+  },
+
+  refreshAgtDocStatusPanel() {
+    const item = this.data.item || {}
+    const langUi = this.data.lang || {}
+    const code = String(item.invoice_code || item.bill_invoice_code || item.agt_document_no || '').trim()
+    const agtType = String(item.agt_document_type || '').toUpperCase()
+    const frIssued = isFrCombinedIssued(item) || isAgtDocumentFr(item)
+    const rgIssued = isRgAgtIssued(item, code)
+    const ncDone = !!(item.cancel_invoice_number)
+      || Number(item.invoice_status) === 6
+      || Number(item.agt_business_status) === 6
+    const ftLocal = this.mapPayLogFieldStatus(item, 'invoice')
+    const rgLocal = this.mapPayLogFieldStatus(item, 'receipt')
+    const hints = {
+      FT: this.data.agt_status_text,
+      FR: this.data.agt_fr_status_text,
+      RG: this.data.agt_receipt_status_text,
+      NC: this.data.agt_nc_status_text,
+    }
+    const ftDocNo = (!frIssued && !rgIssued && code) || (agtType === 'FT' && code) ? code : ''
+    const frDocNo = frIssued ? (code || item.bill_fr_code || item.fr_code || '') : ''
+    const rgDocNo = rgIssued ? code : ''
+    const ncDocNo = String(item.cancel_invoice_number || '').trim()
+    const source = this.data.source
+    const isReturn = !!this.data.is_return
+    const canIssueFt = this.canIssueAgtFtByItem(item) && !frIssued
+    const canPrintFt = isReturn && !frIssued && !canIssueFt
+      && Number(item.invoice_status) === 2 && !!ftDocNo && !item.cancel_invoice_number
+    const canPrintFtSearch = isReturn && source === 'search-person'
+    const canPrintRg = isReturn && source === 'business-hall'
+
+    const rows = [
+      {
+        key: 'FT',
+        title: langUi.docFtLabel || 'FT',
+        local: frIssued ? { text: langUi.docFrReplaced || '已由 FR 覆盖', tone: 'muted' } : ftLocal,
+        docNo: ftDocNo,
+        agtHint: hints.FT,
+        canQuery: !frIssued && Number(item.invoice_status) !== 1 && !item.cancel_invoice_number,
+        actionType: canIssueFt ? 'issue' : (canPrintFt || canPrintFtSearch ? 'print' : ''),
+        actionLabel: canIssueFt
+          ? (langUi.docFtIssueShort || langUi.issueDocBtn)
+          : (langUi.printFtShort || langUi.printDocBtn),
+        actionDisabled: canIssueFt
+          ? (this.data.submitting_agt_ft || !isReturn)
+          : !canPrintFt && !canPrintFtSearch,
+      },
+      {
+        key: 'FR',
+        title: langUi.docFrLabel || 'FR',
+        local: frIssued
+          ? { text: langUi.ykj_status, tone: 'ok' }
+          : { text: langUi.docFrNa || langUi.wkj_status, tone: 'warn' },
+        docNo: frDocNo,
+        agtHint: hints.FR,
+        canQuery: frIssued,
+        actionType: '',
+        actionLabel: '',
+        actionDisabled: true,
+      },
+      {
+        key: 'RG',
+        title: langUi.docRgLabel || 'RG',
+        local: rgIssued
+          ? { text: langUi.ykj_status, tone: 'ok' }
+          : rgLocal,
+        docNo: rgDocNo,
+        agtHint: hints.RG,
+        canQuery: rgIssued || Number(item.receipt_status) !== 1,
+        actionType: canPrintRg ? 'print' : '',
+        actionLabel: canPrintRg ? (langUi.printRgShort || langUi.printDocBtn) : '',
+        actionDisabled: !canPrintRg,
+      },
+      {
+        key: 'NC',
+        title: langUi.docNcLabel || 'NC',
+        local: ncDone
+          ? { text: langUi.ncDone || '已冲红', tone: 'muted' }
+          : { text: langUi.ncNone || '未冲红', tone: 'warn' },
+        docNo: ncDocNo,
+        agtHint: hints.NC,
+        canQuery: ncDone || !!item.cancel_invoice_number
+          || Number(item.invoice_status) === 6
+          || Number(item.agt_business_status) === 6
+          || !!(item.agt_nc_request_id || item.nc_request_id),
+        actionType: '',
+        actionLabel: '',
+        actionDisabled: true,
+      },
+    ]
+    this.setData({ agtDocRows: rows })
+  },
+
+  onAgtDocRowAction(e) {
+    const ds = (e && e.currentTarget && e.currentTarget.dataset) || {}
+    const doc = String(ds.doc || 'FT').toUpperCase()
+    const actionType = String(ds.actionType || '')
+    if (actionType === 'issue') {
+      this.submitAgtDocIssue(e)
+      return
+    }
+    if (actionType === 'print') {
+      if (!this.data.is_return) {
+        return
+      }
+      if (doc === 'RG') {
+        this.printWaterInfo()
+        return
+      }
+      if (doc === 'FT') {
+        this.blueToothInvoice()
+      }
+    }
+  },
+
+  submitAgtDocIssue(e) {
+    if (this.data.submitting_agt_ft || !this.data.is_return) {
+      return
+    }
+    const doc = String((e && e.currentTarget && e.currentTarget.dataset.doc) || 'FT').toUpperCase()
+    if (doc === 'FT') {
+      this.submitAgtFt()
+      return
+    }
+    const langUi = this.data.lang || {}
+    wx.showToast({
+      title: langUi.docIssueElsewhere || '请在对应收款页开具',
+      icon: 'none',
+      duration: 2500,
+    })
   },
 
   /** 仅未开具(1)、开具失败(5) 且未冲红时可重新提交 AGT FT */
@@ -160,6 +318,7 @@ Page({
     this.setData({
       canIssueAgtFt: this.canIssueAgtFtByItem(it),
     })
+    this.refreshAgtDocStatusPanel()
   },
 
   buildAgtFtParams() {
@@ -226,7 +385,7 @@ Page({
     }
     that.setData({ submitting_agt_ft: true })
     that.patchLocalInvoiceStatus(4)
-    that.setInvoiceStatus(4)
+    that.refreshAgtDocStatusPanel()
     wx.showLoading({
       title: oiLang.agtLoading || langUi.kjz_status,
       mask: true,
@@ -236,6 +395,7 @@ Page({
       .then(({ issueRes, finalRes, request_id }) => {
       wx.hideLoading()
       that.setData({ submitting_agt_ft: false })
+      that.refreshAgtDocStatusPanel()
       const documentNo = mergeAgtDocumentNo(issueRes, finalRes)
       const requestId = request_id || extractAgtRequestId(finalRes) || extractAgtRequestId(issueRes)
       const finalizeSuccess = () => {
@@ -244,7 +404,6 @@ Page({
           agt_document_no: documentNo,
           agt_request_id: requestId,
         })
-        that.setInvoiceStatus(2)
         that.setData({
           agt_status_text: langUi.agtValid,
           invoice_code: documentNo || that.data.invoice_code,
@@ -252,7 +411,6 @@ Page({
       }
       const finalizeFail = () => {
         that.patchLocalInvoiceStatus(5)
-        that.setInvoiceStatus(5)
         that.setData({ agt_status_text: langUi.agtInvalid })
       }
       if (isAgtValidationPassed(finalRes)) {
@@ -299,8 +457,8 @@ Page({
     }).catch((err) => {
       wx.hideLoading()
       that.setData({ submitting_agt_ft: false })
+      that.refreshAgtDocStatusPanel()
       that.patchLocalInvoiceStatus(5)
-      that.setInvoiceStatus(5)
       const failTitle = isAgtRegistarUnauthorized(err)
         ? (oiLang.agtUnauthorized || oiLang.agtIssueFail)
         : ((err && err.desc) || oiLang.agtIssueFail || langUi.kjsb_status)
@@ -364,19 +522,58 @@ Page({
     })
   },
 
-  /** 发票/收据：非「未开具(1)」时可查 AGT（仅查询，不触发开票） */
+  /** 将 obter 返回的 document_no / 冲红态 同步到详情页展示 */
+  buildPagePatchFromAgtQuery(kind, res) {
+    const patch = {}
+    const item = mergePayLogItemFromAgtObter(this.data.item || {}, kind, res)
+    const documentNo = String(mergeAgtDocumentNo(null, res) || '').trim()
+    if (kind === 'FR' || kind === 'FT') {
+      patch.invoice_code = item.invoice_code || documentNo || ''
+    }
+    if (Object.keys(item).length) {
+      patch.item = item
+    }
+    return patch
+  },
+
+  promptLocalDeleteAfterNcConfirmed(ncDocNo) {
+    const oi = getApp().globalData.lang.otherInvoices || {}
+    const dialog = getApp().globalData.lang.dialog || {}
+    wx.showModal({
+      title: oi.agtNcPassedLocalRemainTitle || '税局已冲红',
+      content: `${oi.agtNcPassedLocalRemain || 'AGT 冲红已校验通过，但本地缴费记录仍在。请返回列表再次执行删除，不会重复冲红。'}`
+        + (ncDocNo ? `\n${oi.agtInvoiceNo || '发票号'}: ${ncDocNo}` : ''),
+      showCancel: true,
+      confirmText: dialog.confirmText || '知道了',
+      cancelText: dialog.cancelText || '取消',
+    })
+  },
+
+  mergeAgtQueryPatch(patch, kind, res) {
+    return Object.assign(patch || {}, this.buildPagePatchFromAgtQuery(kind, res))
+  },
+
+  finalizeAgtQueryUi(patch) {
+    this.setData(patch)
+    this.syncCanIssueAgtFt(patch.item || this.data.item)
+    this.refreshAgtDocStatusPanel()
+  },
+
+  /** 按票种查 AGT 状态（FT / FR / RG / NC） */
   queryAgtStatus(e) {
-    const kind = (e && e.currentTarget && e.currentTarget.dataset.kind) || 'invoice'
+    const docType = String(
+      (e && e.currentTarget && (e.currentTarget.dataset.docType || e.currentTarget.dataset.kind))
+      || 'FT'
+    ).toUpperCase()
+    const kindLegacy = docType === 'RG' || docType === 'RECEIPT' ? 'RG' : docType
     const that = this
     const lang = that.data.lang
     const oiLang = getApp().globalData.lang.otherInvoices || {}
     const item = that.data.item || {}
-    const isReceipt = kind === 'receipt'
-    if (isReceipt) {
-      if (item.cancel_receipt_number || Number(item.receipt_status) === 1) {
-        return
-      }
-    } else if (item.cancel_invoice_number || Number(item.invoice_status) === 1) {
+  if (kindLegacy === 'RG' && (item.cancel_receipt_number || Number(item.receipt_status) === 1)) {
+      return
+    }
+    if (kindLegacy === 'FT' && (item.cancel_invoice_number || Number(item.invoice_status) === 1)) {
       return
     }
     const payLogId = item.id || (that.data.from && that.data.from.id)
@@ -390,36 +587,38 @@ Page({
     if (that.data.querying_agt) {
       return
     }
-    const agtTextKey = isReceipt ? 'agt_receipt_status_text' : 'agt_status_text'
-    const defaultType = isReceipt ? 'RG' : 'FT'
-    // 后端只允许 request_id / submission_id / user_pay_log_id+NC 三种查法；
-    // 没有 request_id 时只能按 NC 口径查，拿到的不是本票种（FT/RG）发票状态，不能下校验结论
-    const lookupForm = resolveAgtObterLookupForm({
-      user_pay_log_id: payLogId,
-      item,
-      defaultType,
-      document_type: defaultType,
-    })
-    const isNcForm = lookupForm === 'pay_log_nc'
+    const hintKeyMap = {
+      FT: 'agt_status_text',
+      FR: 'agt_fr_status_text',
+      RG: 'agt_receipt_status_text',
+      NC: 'agt_nc_status_text',
+    }
+    const agtTextKey = hintKeyMap[kindLegacy] || 'agt_status_text'
+    const queryDoc = kindLegacy === 'NC' ? 'NC' : kindLegacy
     that.setData({ querying_agt: true })
     wx.showLoading({
-      title: oiLang.agtLoading || lang.agtPendingStatus,
+      title: lang.agtQueryLoading || lang.agtPendingStatus || '查询状态中...',
       mask: true,
     })
-    obterAgtEstado({
+    const obterParams = {
       user_pay_log_id: payLogId,
       item,
-      defaultType,
-      document_type: defaultType,
-    }).then((res) => {
+      defaultType: queryDoc,
+      document_type: queryDoc,
+      ncQuery: queryDoc === 'NC',
+    }
+    if (queryDoc !== 'NC') {
+      obterParams.source_type = 'user_pay_log'
+    }
+    obterAgtEstado(obterParams).then((res) => {
       wx.hideLoading()
       that.setData({ querying_agt: false })
       const data = getAgtInvoiceData(res)
       const documentNo = mergeAgtDocumentNo(null, res)
-      const patch = {}
+      let patch = that.mergeAgtQueryPatch({}, kindLegacy, res)
       if (data.rate_limited === true) {
         patch[agtTextKey] = lang.agtPendingStatus
-        that.setData(patch)
+        that.finalizeAgtQueryUi(patch)
         wx.showToast({
           title: oiLang.agtRateLimit || lang.agtPendingStatus,
           icon: 'none',
@@ -427,20 +626,9 @@ Page({
         })
         return
       }
-      if (isNcForm) {
-        // 只查到冲红口径的状态，不据此断言本票「已通过 / 未通过」
-        patch[agtTextKey] = lang.agtStatusUnavailable
-        that.setData(patch)
-        wx.showToast({
-          title: lang.agtStatusUnavailable,
-          icon: 'none',
-          duration: 3000,
-        })
-        return
-      }
       if (isAgtValidationPassed(res)) {
         patch[agtTextKey] = lang.agtValid
-        that.setData(patch)
+        that.finalizeAgtQueryUi(patch)
         wx.showToast({
           title: documentNo
             ? `${lang.agtValid} · ${documentNo}`
@@ -448,11 +636,14 @@ Page({
           icon: 'none',
           duration: 3000,
         })
+        if (kindLegacy === 'NC') {
+          that.promptLocalDeleteAfterNcConfirmed(documentNo)
+        }
         return
       }
       if (isAgtValidationPending(res)) {
         patch[agtTextKey] = lang.agtPendingStatus
-        that.setData(patch)
+        that.finalizeAgtQueryUi(patch)
         const pendingDocNo = documentNo || that.data.invoice_code || ''
         wx.showToast({
           title: pendingDocNo
@@ -464,7 +655,8 @@ Page({
         return
       }
       patch[agtTextKey] = lang.agtInvalid
-      that.setData(patch)
+      patch = that.mergeAgtQueryPatch(patch, kindLegacy, res)
+      that.finalizeAgtQueryUi(patch)
       wx.showToast({
         title: oiLang.agtFailTitle || lang.agtInvalid,
         icon: 'none',
@@ -473,8 +665,13 @@ Page({
     }).catch((err) => {
       wx.hideLoading()
       that.setData({ querying_agt: false })
+      const desc = String((err && err.desc) || '')
+      let title = desc || oiLang.agtIssueFail || lang.agtInvalid
+      if (queryDoc === 'NC' && (/request_id|submission_id|document_type=NC/i.test(desc) || err.code === 400)) {
+        title = lang.ncQueryNone || '尚未冲红或无可查询的 NC 记录'
+      }
       wx.showToast({
-        title: (err && err.desc) || oiLang.agtIssueFail || lang.agtInvalid,
+        title: title.slice(0, 80),
         icon: 'none',
         duration: 3000,
       })
@@ -691,20 +888,13 @@ Page({
       let item = that.data.item;
       // 原「Ref. Recibo」位置改为打印订单号（催缴单号）
       const orderNo = resolvePrintOrderNo(that.data.infoData, item)
-      // 取号仍要调用（用于标记收据已开具 + 留档）
-      if (item.receipt_number) {
-        info = buildReceiptInfo(orderNo)
-        console.log('开始打印，蓝牙 writeBLECharacteristicValue...')
-        that.writeBLECharacteristicValue(p, info, 1)
-        return
-      }
-      addUserPayLogNumber({
-        id: item.id,
-        type: 1
-      }).then(() => {
-        info = buildReceiptInfo(orderNo)
-        that.writeBLECharacteristicValue(p, info, 1)
+      info = buildReceiptInfo(orderNo)
+      info = maybeAppendAgtInvoiceQr(info, {
+        agt_document_no: that.data.invoice_code || item.agt_document_no,
+        invoice_code: that.data.invoice_code,
       })
+      console.log('开始打印，蓝牙 writeBLECharacteristicValue...')
+      that.writeBLECharacteristicValue(p, info, 1)
       return
     }
     if (print_type == 'invoiceInfo' && !status_type) {
@@ -734,18 +924,12 @@ Page({
         ...arrEncoderCopy(that.data.invoiceInfo_valores),
         ...blueToolth.printCommand.enter
       ]
-      if (item.invoice_number) {
-        info = buildInvoiceInfo(orderNo)
-        that.writeBLECharacteristicValue(p, info, 1)
-        return
-      }
-      addUserPayLogNumber({
-        id: item.id,
-        type: 2
-      }).then(() => {
-        info = buildInvoiceInfo(orderNo)
-        that.writeBLECharacteristicValue(p, info, 1)
+      info = buildInvoiceInfo(orderNo)
+      info = maybeAppendAgtInvoiceQr(info, {
+        agt_document_no: that.data.invoice_code || item.agt_document_no,
+        invoice_code: that.data.invoice_code || item.invoice_code,
       })
+      that.writeBLECharacteristicValue(p, info, 1)
       return
     }
     if (status_type == 'recibo') {
@@ -814,20 +998,13 @@ Page({
           num++;
           if (num <= 2) {
             that.writeBLECharacteristicValue(p, i, num);
-          } else {
-            that.setReceiptStatus(2);
           }
         }
-        if (print_type == 'invoiceInfo') {
-          that.setInvoiceStatus(2);
-        }
         if (status_type == 'recibo') {
-          that.setInvoiceStatus(3);
           item.receipt_status = 3;
           that.setData({ item })
         }
         if (status_type == 'fatura') {
-          that.setInvoiceStatus(3);
           item.invoice_status = 3;
           that.setData({ item })
         }
@@ -1000,36 +1177,6 @@ ${date.time}
     })
   },
 
-  // 4.修改打印收据状态
-  setReceiptStatus(n) {
-    let that = this;
-    setReceiptStatus({
-      id: that.data.from.id,
-      receipt_status: n,  // 1未开具收据 2已开具 3补开 4开具中 5开具失败
-    }).then(res => {
-     
-    }).catch(res => {
-      wx.hideToast()
-    })
-  },
-  // 5.修改发票状态
-  setInvoiceStatus(n){
-    let that = this;
-    let p = {
-      id: that.data.from.id,
-      invoice_status: n,  // 1未开具 2已开具 3补开 4开具中 5开具失败
-    }
-    if (that.data.valueinfo && that.data.valueinfo.text) {
-      p.comment = that.data.valueinfo.text
-    }
-    setInvoiceStatus(p).then(res => {
-    
-    }).catch(res => {
-      wx.hideToast()
-    })
-  },
-
-
   // 点击取消按钮
   clickQx(e){
     console.log(e)
@@ -1079,41 +1226,28 @@ ${date.time}
     that.setData({
       is_return: false
     })
-    let p = {
-      id: datainfo.id,
-    }
-    // 1:收据编码 2:发票编码 3:取消收据编码 4:取消发票编码
-    if(status_type == 'fatura'){
-      p.type = 4;
-    }
-    if(status_type == 'recibo'){
-      p.type = 3;
-    }
-    // 获取编码
-    addUserPayLogNumber(p).then(res => {
-      console.log(res)
+    const cancelInvoiceNo = datainfo.cancel_invoice_number || ''
+    const cancelReceiptNo = datainfo.cancel_receipt_number || ''
+    that.setData({
+      is_return: true,
+    })
+    if (status_type == 'fatura') {
       that.setData({
-        is_return: true
-      })
-      if(res.code == 200){
-      // 取消发票信息
-        if(status_type == 'fatura'){
-          that.setData({
-            selt_cancel_status: valueinfo,
-            cancelFatura_title:`EPASKS-E.P.`,
-            cancelFatura_title_1: `
+        selt_cancel_status: valueinfo,
+        cancelFatura_title:`EPASKS-E.P.`,
+        cancelFatura_title_1: `
 NIF: 5601022917
 Av. 14 de Abril nº 15, Sumbe/Cuanza-Sul
 Tel: 941648993 / 942626722
 --------------------------------
     `,
-            cancelFatura_N:`
+        cancelFatura_N:`
 NOTA DE DÉBITO Nº: ${datainfo.invoice_code}
 Data: ${datainfo.pay_time.split(" ")[0]}
 ${orderNo ? `N° Ordem: ${orderNo}` : ''}
 --------------------------------
     `,
-            cancelFatura_info: `
+        cancelFatura_info: `
 Cliente: ${datainfo.water_meter.wm_name}
 NIF: ${datainfo.water_meter.user_card}
 N° Contador: ${datainfo.water_meter.wm_no}
@@ -1123,7 +1257,7 @@ EMAIL: ${datainfo.water_meter.email}
 Motivo: ${valueinfo.text}
 --------------------------------
 INFORMACOES DA FACTURA
-${res.data.cancel_invoice_number}
+${cancelInvoiceNo}
 VALOR:  ${datainfo.total_money} Kz
 IVA(0%) M04
 ${date.time}
@@ -1133,25 +1267,25 @@ Processado por programaválido FE/440/AGT/2026
   *Obrigado e volte sempre!*
     
     `,
-          })
-        }
-        if(status_type == 'recibo'){
-          that.setData({
-            selt_cancel_status: valueinfo,
-            cancelReceipt_title:`EPASKS-E.P.`,
-            cancelReceipt_title_1:`
+      })
+    }
+    if (status_type == 'recibo') {
+      that.setData({
+        selt_cancel_status: valueinfo,
+        cancelReceipt_title:`EPASKS-E.P.`,
+        cancelReceipt_title_1:`
 NIF: 5601022917
 Av. 14 de Abril nº 15, Sumbe/Cuanza-Sul
 Tel: 941648993 / 942626722
 --------------------------------
     `,
-            cancelReceipt_N:`
+        cancelReceipt_N:`
 NOTA DE DÉBITO Nº: ${datainfo.invoice_code}
 Data: ${datainfo.pay_time.split(" ")[0]}
 ${orderNo ? `N° Ordem: ${orderNo}` : ''}
 --------------------------------
     `,
-            cancelReceipt_info: `
+        cancelReceipt_info: `
 Cliente: ${datainfo.water_meter.wm_name}
 NIF: ${datainfo.water_meter.user_card}
 N° Contador: ${datainfo.water_meter.wm_no}
@@ -1161,7 +1295,7 @@ EMAIL: ${datainfo.water_meter.email}
 Motivo: ${valueinfo.text}
 --------------------------------
 Nº do Recibo          Data
-${res.data.cancel_receipt_number}    ${date.time}
+${cancelReceiptNo}    ${date.time}
 Total:  ${datainfo.total_money} Kz
 Water manager
 Processado por programaválido FE/440/AGT/2026
@@ -1169,26 +1303,9 @@ Processado por programaválido FE/440/AGT/2026
   *Obrigado e volte sempre!*
     
       `,
-          })
-        }
-        that.blueToothPrint();
-      }else{
-        wx.showToast({
-          title: 'Error',
-          icon:'none'
-        })
-      }
-
-    }).catch(e => {
-      console.log(e)
-      wx.showToast({
-        title: e.desc,
-        icon: 'none'
       })
-      that.setData({
-        is_return: true
-      })
-    })
+    }
+    that.blueToothPrint()
   },
 
 

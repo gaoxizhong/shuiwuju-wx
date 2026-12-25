@@ -16,7 +16,7 @@ const GBK = require('./../../utils/gbk.min')
 //只需要引用encoding.js,注意路径
 var encoding = require("./../../utils/encoding.js")
 import {
-  getFbuserStatis,getUserBluetoolthInfoData,getUserPayItemDetail,addUserPayLogNumber
+  getFbuserStatis,getUserBluetoolthInfoData,getUserPayItemDetail
 } from './../../apis/water'
 import {
   getDemandNoteList,  // 其他类型发票订单列表
@@ -608,17 +608,7 @@ Utilizador: ${selectPrintInfo.operator_name}
       let selectPrintInfo = that.data.selectPrintInfo;
       // 原「Ref. Recibo」位置改为打印订单号（催缴单号）
       const orderNo = resolvePrintOrderNo(that.data.infoData, selectPrintInfo)
-      // 取号仍要调用（用于标记收据已开具 + 留档）
-      if (selectPrintInfo.receipt_number) {
-        sendPrint(buildReceiptInfo(orderNo))
-        return
-      }
-      addUserPayLogNumber({
-        id: selectPrintInfo.id,
-        type: 1
-      }).then(() => {
-        sendPrint(buildReceiptInfo(orderNo))
-      })
+      sendPrint(buildReceiptInfo(orderNo))
       return
     }
     if (print_type == 'printInfo') {

@@ -100,25 +100,6 @@ export const getUserBluetoolthInfoData = (data) => {
   })
 }
 
-// 修改打印状态
-export const setReceiptStatus = (data) => {
-  const baseUrl = getApp().globalData.baseUrl
-  return httpRequest({
-    url: `${baseUrl}/api/wx/fb/fb_up_print_receipt_status`,
-    method: 'POST',
-    data
-  })
-}
-// 修改发票收据状态
-export const setInvoiceStatus = (data) => {
-  const baseUrl = getApp().globalData.baseUrl
-  return httpRequest({
-    url: `${baseUrl}/api/wx/fb/fb_up_print_invoice_status`,
-    method: 'POST',
-    data
-  })
-}
-
 // 确认缴费单
 export const readingPic = (data) => {
   const baseUrl = getApp().globalData.baseUrl
@@ -201,7 +182,10 @@ export const upFbWmUserStatus = (data) => {
     data
   })
 }
-// 支付记录编码
+/**
+ * @deprecated AGT 新流程不再使用；打印/开具状态由 tr_issue_agt_invoice 与 obter 回写。
+ * 保留导出仅供排查旧包引用，新代码请勿调用。
+ */
 export const addUserPayLogNumber = (data) => {
   const baseUrl = getApp().globalData.baseUrl
   return httpRequest({

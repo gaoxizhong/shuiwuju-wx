@@ -160,23 +160,20 @@ export const issueAgtInvoice = (data) => {
  * 查询 AGT 校验状态（obterEstado）
  * POST /api/wx/tr/tr_obter_agt_estado
  *
- * ⚠️ 后端只认三种查法（报错原文："request_id 不能为空（也可传 submission_id, 或
- *    user_pay_log_id + document_type=NC）"）：
- *   1) request_id      —— 首选
- *   2) submission_id
- *   3) user_pay_log_id + document_type='NC'
- * 传 user_pay_log_id + FT/FR/RG 会被判 400；查法由
- * `utils/util.js` 的 `normalizeObterAgtEstadoParams` 统一裁决，这里不要自行拼装。
+ * 主键三选一：request_id / submission_id / user_pay_log_id 或 demand_note_id
+ * document_type：原票 FT、FR、RC（RG 会映射为 RC）；查冲红传 NC；可不传（取该业务最新一条）
+ * 查法由 `utils/util.js` `normalizeObterAgtEstadoParams` 统一组装，页面勿手拼冲突字段。
  *
- * @param {string} [data.request_id]       AGT 提交后的 requestID
- * @param {number} [data.user_pay_log_id]  缴费支付记录 ID（仅可与 document_type='NC' 搭配）
- * @param {number} [data.submission_id]    本地 submission ID
- * @param {string} [data.document_type]    FT / FR / FA / RG；按缴费记录查时固定为 NC
- * @param {Object} [data.item]             仅前端：用于推断 document_type / 取 request_id，不会提交后端
- * @param {string} [data.defaultType]        推断失败时的默认票种，默认 FT
- * @param {boolean} [data.ncQuery]           true：强制走 NC 查法（冲红状态轮询）
+ * @param {string} [data.request_id]
+ * @param {number} [data.submission_id]     本地 agt_invoice_submission_id
+ * @param {number} [data.user_pay_log_id]
+ * @param {number} [data.demand_note_id]
+ * @param {number} [data.source_id]
+ * @param {string} [data.source_type]       user_pay_log | user_pay_demand_note
+ * @param {string} [data.document_type]     FT / FR / RC / NC
+ * @param {boolean} [data.ncQuery]          true → 强制 NC（冲红轮询）
  *
- * 关注返回：invoice_ok / validation_status(V|I|null) / rate_limited / document_no
+ * 响应关注：invoice_ok、validation_status(V|I|P)、document_no、rate_limited（约 2 分钟后再查）
  */
 export const obterAgtEstado = (data) => {
   const util = require('../utils/util')
@@ -269,6 +266,15 @@ export const issueAgtInvoiceThenQueryEstado = (issueData, options) => {
   return issueAgtInvoice(issuePayload).then((issueRes) => {
     // 开票接口已直接返回 V，无需再查
     if (util.isAgtValidationPassed(issueRes)) {
+      return {
+        issueRes,
+        estadoRes: null,
+        finalRes: issueRes,
+        request_id: pickAgtRequestId(issueRes),
+      }
+    }
+    // 开票已返回票号：不再轮询 obter（首次打印由页面直接打小票）
+    if (util.isAgtIssueDocumentReadyForPrint(issueRes)) {
       return {
         issueRes,
         estadoRes: null,

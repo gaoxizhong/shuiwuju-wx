@@ -2,7 +2,7 @@
 const app = getApp()
 console.log(new Date().getDay())
 let lang = app.globalData.lang
-const {wxAsyncApi,fmoney,parseMoneyNumber,judgmentData,handleTimeValue,isAgtValidationPassed,isAgtValidationPending,getAgtValidationErrors,mergeAgtDocumentNo,extractAgtRequestId,isAgtFtSkipped,resolvePrintOrderNo} = require('./../../utils/util')
+const {wxAsyncApi,fmoney,parseMoneyNumber,judgmentData,handleTimeValue,isAgtValidationPassed,isAgtValidationPending,getAgtValidationErrors,mergeAgtDocumentNo,extractAgtRequestId,isAgtFtSkipped,resolvePrintOrderNo,shouldDirectPrintAgtAfterIssue} = require('./../../utils/util')
 const blueToolth = require('./../../utils/bluetoolth')
 //只需要引用encoding.js,注意路径
 var encoding = require("./../../utils/encoding.js")
@@ -23,9 +23,6 @@ const {
   getArrearsMoneySum,
   new_payWater,
   getUserBluetoolthInfoData,
-  setReceiptStatus,
-  setInvoiceStatus,
-  addUserPayLogNumber
 } = require('./../../apis/water')
 const {
   handleCheckBill
@@ -506,35 +503,18 @@ Factura Automatica`,
         }
         that.getUserBluetoolthInfoData()
       }
-      if (that.isAgtIssueSuccess(finalRes)) {
+      if (documentNo && shouldDirectPrintAgtAfterIssue(issueRes, finalRes)) {
         wx.showToast({
-          title: otherInvoices.agtSuccessTitle,
-          icon: 'none'
+          title: that.isAgtIssueSuccess(finalRes)
+            ? otherInvoices.agtSuccessTitle
+            : `${otherInvoices.agtInvoiceNo}: ${documentNo}`,
+          icon: 'none',
         })
         saveDocAndPrint()
         return
       }
       const res = finalRes || issueRes
       const agtHints = { documentNo, requestId }
-      if (isAgtValidationPending(res, agtHints) && documentNo) {
-        that.setData({
-          invoice_code: documentNo,
-          agt_document_no: documentNo,
-          agt_request_id: requestId || ''
-        })
-        wx.showModal({
-          title: otherInvoices.agtPending,
-          content: `${otherInvoices.agtPendingPrintConfirm}\n${otherInvoices.agtInvoiceNo}: ${documentNo}`,
-          confirmText: otherInvoices.printAnywayBtn || otherInvoices.printAnyway,
-          cancelText: (getApp().globalData.lang.dialog || {}).cancelText || 'Cancel',
-          success: (r) => {
-            if (r.confirm) {
-              saveDocAndPrint()
-            }
-          }
-        })
-        return
-      }
       let title = otherInvoices.agtIssueFail
       if (isAgtValidationPending(res, agtHints)) {
         const errors = getAgtValidationErrors(res)
@@ -549,22 +529,6 @@ Factura Automatica`,
         if (detail) {
           title = `${otherInvoices.agtIssueFail}：${detail}`.slice(0, 60)
         }
-      }
-      // 已拿到 AGT 票号时不强制拦死：失败弹窗也提供「仍打印」出口
-      if (documentNo) {
-        wx.showModal({
-          title,
-          content: `${otherInvoices.agtFailPrintAnyway || otherInvoices.agtPendingPrintConfirm}\n${otherInvoices.agtInvoiceNo}: ${documentNo}`,
-          showCancel: true,
-          confirmText: otherInvoices.printAnywayBtn || otherInvoices.printAnyway,
-          cancelText: (lang.dialog || {}).cancelText || 'Cancel',
-          success: (r) => {
-            if (r.confirm) {
-              saveDocAndPrint()
-            }
-          }
-        })
-        return
       }
       wx.showToast({
         title,
@@ -881,81 +845,59 @@ Factura Automatica`,
   handlePrint(p) {
     let that = this;
     let print_type = that.data.print_type;
-    let p_d = {
-      id: that.data.pay_log_id,
-    }
-    const payDocType = (that.data.payDocType || 'FT').toUpperCase()
-    const isOtherAmountFr = payDocType === 'FR'
-      && (that.data.fromOtherAmount || that.data.fromMeterReadingFr)
+    let info = [];
     if (print_type == 'invoiceInfo') {
-      p_d.type = isOtherAmountFr ? 1 : 2
+      info = [
+        ...blueToolth.printCommand.clear,
+        ...blueToolth.printCommand.center,
+        ...blueToolth.printCommand.ct,
+        ...arrEncoderCopy(that.data.invoiceInfo_title),
+        ...blueToolth.printCommand.ct_zc,
+        ...arrEncoderCopy(that.data.invoiceInfo_title_1),
+        ...arrEncoderCopy(that.data.invoiceInfo_invoice_code),
+        ...arrEncoderCopy(that.data.print_order_no ? `N° Ordem: ${that.data.print_order_no}\n` : ''),
+        ...blueToolth.printCommand.left,
+        ...arrEncoderCopy(that.data.invoiceInfo_CustomerData),
+        ...blueToolth.printCommand.center,
+        ...arrEncoderCopy(that.data.invoiceInfo_historyData_title),
+        ...blueToolth.printCommand.left,
+        ...arrEncoderCopy(that.data.invoiceInfo_historyData_info),
+        ...blueToolth.printCommand.center,
+        ...arrEncoderCopy(that.data.invoiceInfo_facturacao_title),
+        ...blueToolth.printCommand.left,
+        ...arrEncoderCopy(that.data.invoiceInfo_facturacao_info),
+        ...blueToolth.printCommand.center,
+        ...arrEncoderCopy(that.data.invoiceInfo_valores),
+        ...blueToolth.printCommand.enter
+      ]
+      info = maybeAppendAgtInvoiceQr(info, that.data)
     }
     if (print_type == 'receiptInfo') {
-      p_d.type = 1
+      info = [
+        ...blueToolth.printCommand.clear,
+        ...blueToolth.printCommand.center,
+        ...blueToolth.printCommand.ct,
+        ...arrEncoderCopy(that.data.receiptInfo_title),
+        ...blueToolth.printCommand.ct_zc,
+        ...arrEncoderCopy(that.data.receiptInfo_title_1),
+        ...arrEncoderCopy(that.data.print_order_no ? `N° Ordem: ${that.data.print_order_no}\n` : ''),
+        ...blueToolth.printCommand.left,
+        ...arrEncoderCopy(that.data.receiptInfo_historyData),
+        ...blueToolth.printCommand.center,
+        ...blueToolth.printCommand.ct,
+        ...arrEncoderCopy(that.data.receiptInfo_TOTAL),
+        ...blueToolth.printCommand.ct_zc,
+        ...arrEncoderCopy(that.data.receiptInfo_Pagamento),
+        ...blueToolth.printCommand.left,
+        ...arrEncoderCopy(that.data.receiptInfo_Modos),
+        ...blueToolth.printCommand.center,
+        ...arrEncoderCopy(that.data.receiptInfo_Saldo),
+        ...blueToolth.printCommand.enter
+      ]
+      info = maybeAppendAgtInvoiceQr(info, that.data)
     }
-    addUserPayLogNumber(p_d).then(res => {
-      if (res.code != 200) {
-        return
-      }
-      let info = [];
-      if (print_type == 'invoiceInfo') {
-        // 原「Ref. Recibo」位置改为打印订单号（催缴单号）；发票号已在 invoiceInfo_invoice_code 上
-        info = [
-          ...blueToolth.printCommand.clear,
-          ...blueToolth.printCommand.center,
-          ...blueToolth.printCommand.ct,
-          ...arrEncoderCopy(that.data.invoiceInfo_title),
-          ...blueToolth.printCommand.ct_zc,
-          ...arrEncoderCopy(that.data.invoiceInfo_title_1),
-          ...arrEncoderCopy(that.data.invoiceInfo_invoice_code),
-          ...arrEncoderCopy(that.data.print_order_no ? `N° Ordem: ${that.data.print_order_no}\n` : ''),
-          ...blueToolth.printCommand.left,
-          ...arrEncoderCopy(that.data.invoiceInfo_CustomerData),
-          ...blueToolth.printCommand.center,
-          ...arrEncoderCopy(that.data.invoiceInfo_historyData_title),
-          ...blueToolth.printCommand.left,
-          ...arrEncoderCopy(that.data.invoiceInfo_historyData_info),
-          ...blueToolth.printCommand.center,
-          ...arrEncoderCopy(that.data.invoiceInfo_facturacao_title),
-          ...blueToolth.printCommand.left,
-          ...arrEncoderCopy(that.data.invoiceInfo_facturacao_info),
-          ...blueToolth.printCommand.center,
-          ...arrEncoderCopy(that.data.invoiceInfo_valores),
-          ...blueToolth.printCommand.enter
-        ]
-        info = maybeAppendAgtInvoiceQr(info, that.data)
-      }
-      if (print_type == 'receiptInfo') {
-        // 原「Ref. Recibo」位置改为打印订单号（催缴单号）
-        info = [
-          ...blueToolth.printCommand.clear,
-          ...blueToolth.printCommand.center,
-          ...blueToolth.printCommand.ct,
-          ...arrEncoderCopy(that.data.receiptInfo_title),
-          ...blueToolth.printCommand.ct_zc,
-          ...arrEncoderCopy(that.data.receiptInfo_title_1),
-          ...arrEncoderCopy(that.data.print_order_no ? `N° Ordem: ${that.data.print_order_no}\n` : ''),
-          ...blueToolth.printCommand.left,
-          ...arrEncoderCopy(that.data.receiptInfo_historyData),
-          ...blueToolth.printCommand.center,
-          ...blueToolth.printCommand.ct,
-          ...arrEncoderCopy(that.data.receiptInfo_TOTAL),
-          ...blueToolth.printCommand.ct_zc,
-          ...arrEncoderCopy(that.data.receiptInfo_Pagamento),
-          ...blueToolth.printCommand.left,
-          ...arrEncoderCopy(that.data.receiptInfo_Modos),
-          ...blueToolth.printCommand.center,
-          ...arrEncoderCopy(that.data.receiptInfo_Saldo),
-          ...blueToolth.printCommand.enter
-        ]
-        info = maybeAppendAgtInvoiceQr(info, that.data)
-      }
-      console.log('开始打印，蓝牙 writeBLECharacteristicValue...')
-      let n = 1;
-      that.writeBLECharacteristicValue(p, info, n);
-    }).catch(e => {
-      console.log(e)
-    })
+    console.log('开始打印，蓝牙 writeBLECharacteristicValue...')
+    that.writeBLECharacteristicValue(p, info, 1)
   },
   writeBLECharacteristicValue(data, i, n) {
     let p = data;
@@ -983,17 +925,6 @@ Factura Automatica`,
           num++;
           if (num <= 2) {
             that.writeBLECharacteristicValue(p, i, num);
-          } else {
-            that.setReceiptStatus();
-          }
-        }
-        if (print_type == 'invoiceInfo') {
-          const isFrDoc = (that.data.fromOtherAmount || that.data.fromMeterReadingFr)
-            && (that.data.payDocType || '').toUpperCase() === 'FR'
-          if (isFrDoc) {
-            that.setReceiptStatus()
-          } else {
-            that.setInvoiceStatus()
           }
         }
       },
@@ -1185,31 +1116,6 @@ Utilizador: ${that.data.operator_name}
   },
 
   // 4.修改打印收据状态
-  setReceiptStatus() {
-    let that = this;
-    setReceiptStatus({
-      id: that.data.user_PayFees_info.id,
-      receipt_status: 2,  // 1:未开具 2:已开具 3:已取消
-    }).then(res => {
-
-    }).catch(res => {
-      wx.hideToast()
-    })
-  },
-  // 5.修改发票收据状态
-  setInvoiceStatus() {
-    let that = this;
-    setInvoiceStatus({
-      id: that.data.user_PayFees_info.id,
-      invoice_status: 2,  // 1:未开具 2:已开具 3:已取消
-    }).then(res => {
-
-    }).catch(res => {
-      wx.hideToast()
-    })
-  },
-
-
   // 营业厅 打印（补开）
   businessHallPrint() {
     const up_id = this.data.form.up_id

@@ -9,6 +9,9 @@ import {
   handleTimeValue,
   resolveAgtPayLogDeleteGate,
   isAgtPayLogRedInkDone,
+  isAgtValidationPending,
+  getAgtInvoiceData,
+  mergeAgtDocumentNo,
 } from './../../../utils/util'
 Page({
 
@@ -233,8 +236,9 @@ Page({
     const run = () => {
       return obterAgtEstado({
         user_pay_log_id: userPayLogId,
+        source_type: 'user_pay_log',
         document_type: 'NC',
-        ncQuery: true,   // 冲红状态轮询：后端只认 user_pay_log_id + document_type=NC
+        ncQuery: true,
       }).then((estadoRes) => {
         count += 1
         if (isAgtPayLogRedInkDone(payLogItem, estadoRes)) {
@@ -306,6 +310,14 @@ Page({
             resolve(ncResult)
             return
           }
+          const keepHint = oi.agtDeleteNcCancelledHint || ''
+          if (keepHint) {
+            wx.showToast({
+              title: keepHint.slice(0, 80),
+              icon: 'none',
+              duration: 4000,
+            })
+          }
           reject({ skipReset: true, desc: oi.agtDeleteNcUnconfirmedKeep })
         },
         fail: () => {
@@ -333,6 +345,36 @@ Page({
     })
   },
 
+  /** 删除前探查是否已有 NC（避免重复冲红） */
+  probeNcEstadoBeforeIssue(item) {
+    return obterAgtEstado({
+      user_pay_log_id: item.id,
+      document_type: 'NC',
+      ncQuery: true,
+    }).catch((err) => {
+      console.log('删除前 NC 探查失败', err)
+      return null
+    })
+  },
+
+  runNcThenMaybeDelete(item, comment) {
+    const that = this
+    return that.probeNcEstadoBeforeIssue(item).then((ncEstado) => {
+      if (isAgtPayLogRedInkDone(item, ncEstado)) {
+        return { done: true, estadoRes: ncEstado, ncDocNo: mergeAgtDocumentNo(null, ncEstado) || '' }
+      }
+      const ncDocNo = mergeAgtDocumentNo(null, ncEstado) || ''
+      const ncData = getAgtInvoiceData(ncEstado)
+      const alreadySubmitted = !!ncDocNo
+        || ncData.rate_limited === true
+        || isAgtValidationPending(ncEstado)
+      if (alreadySubmitted && ncEstado) {
+        return that.pollObterUntilRedInk(item.id, item, 5, 3, ncDocNo)
+      }
+      return that.issueNcForPayLog(item, comment)
+    })
+  },
+
   /** 查询 AGT 状态 → 必要时 NC 冲红 → jc 删除（不调 fb_add_user_pay_log_number） */
   runDeletePayLogWithAgtGate(item, index, options) {
     const that = this
@@ -346,8 +388,10 @@ Page({
     let agtQueryFailed = false
     return obterAgtEstado({
       user_pay_log_id: item.id,
+      source_type: 'user_pay_log',
       item,
       defaultType: 'FT',
+      document_type: 'FT',
     }).catch((err) => {
       // 门禁查询失败：降级为「仅按本地缴费记录状态判定」，不再直接堵死删除。
       // 本地已开票 → 仍走冲红；本地无票 → 直接删（与既有门禁语义一致）。
@@ -370,7 +414,7 @@ Page({
           title: oi.agtDeleteNcLoading,
           mask: true,
         })
-        return that.issueNcForPayLog(item, comment).then((ncResult) => {
+        return that.runNcThenMaybeDelete(item, comment).then((ncResult) => {
           // 冲红已完成 → 继续删除
           if (ncResult && ncResult.done) {
             return ncResult

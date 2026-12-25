@@ -31,6 +31,7 @@ const {
   isRgAgtIssued,
   resolveLocalDocNo,
   isAgtFtSkipped,
+  shouldDirectPrintAgtAfterIssue,
 } = require('./../../utils/util')
 //只需要引用encoding.js,注意路径
 var encoding = require("./../../utils/encoding.js")
@@ -42,7 +43,6 @@ const {
 const {
   getArrearsMoneySum,
   getUserBluetoolthInfoData,
-  setReceiptStatus,
 } = require('./../../apis/water')
 const {
   payDemandNote,
@@ -361,38 +361,18 @@ Page({
         })
         that.getUserBluetoolthInfoData(that.blueToothPrint)
       }
-      if (isAgtValidationPassed(finalRes)) {
-        wx.showModal({
-          title: otherInvoices.agtSuccessTitle,
-          content: that.formatAgtResultForDisplay(finalRes) + (documentNo ? `\n\n${otherInvoices.agtInvoiceNo}: ${documentNo}` : ''),
-          showCancel: false,
-          confirmText: lang.dialog.confirmText,
-          success() {
-            doPrint()
-          }
+      if (documentNo && shouldDirectPrintAgtAfterIssue(issueRes, finalRes)) {
+        wx.showToast({
+          title: isAgtValidationPassed(finalRes)
+            ? otherInvoices.agtSuccessTitle
+            : `${otherInvoices.agtInvoiceNo}: ${documentNo}`,
+          icon: 'none',
         })
+        doPrint()
         return
       }
       const res = finalRes || issueRes
       const agtHints = { documentNo, requestId }
-      if (isAgtValidationPending(res, agtHints) && documentNo) {
-        that.setData({
-          agt_document_no: documentNo,
-          agt_request_id: requestId
-        })
-        wx.showModal({
-          title: otherInvoices.agtPending,
-          content: `${otherInvoices.agtPendingPrintConfirm}\n${otherInvoices.agtInvoiceNo}: ${documentNo}`,
-          confirmText: otherInvoices.printAnywayBtn || otherInvoices.printAnyway,
-          cancelText: lang.dialog.cancelText,
-          success: (r) => {
-            if (r.confirm) {
-              doPrint()
-            }
-          }
-        })
-        return
-      }
       const errors = getAgtValidationErrors(res)
       let failContent = ''
       if (isAgtValidationPending(res, agtHints)) {

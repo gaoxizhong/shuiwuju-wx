@@ -32,80 +32,37 @@
       <van-cell-group>
         <van-field custom-style="flex-direction: column;" title-width="100%" label="{{lang.pay_type}}" readonly model:value="{{ pay_text }}" placeholder="{{lang.pay_type}}"/>
       </van-cell-group>
-      <view class="status-box">
-        <view class="status-row">
-          <view class="status-row__label">{{lang.f_status}}</view>
-          <view class="status-row__body">
-            <view class="status-row__texts">
-              <text style="color: #ff0000;" wx:if="{{item.cancel_invoice_number}}">{{lang.yqx_status}}</text>
-              <text style="color: #ff0000;" wx:elif="{{item.invoice_status == 1}}">{{lang.wkj_status}}</text>
-              <text style="color: #ff0000;" wx:elif="{{item.invoice_status == 2}}">{{lang.ykj_status}}</text>
-              <text style="color: #ff0000;" wx:elif="{{item.invoice_status == 3}}">{{lang.bk_status}}</text>
-              <text style="color: #ff0000;" wx:elif="{{item.invoice_status == 4}}">{{lang.kjz_status}}</text>
-              <text style="color: #ff0000;" wx:elif="{{item.invoice_status == 5}}">{{lang.kjsb_status}}</text>
-              <text class="status-row__agt" wx:if="{{agt_status_text}}">{{agt_status_text}}</text>
+      <view class="agt-doc-panel">
+        <view class="agt-doc-panel__title">{{lang.agtDocSection}}</view>
+        <view class="agt-doc-row" wx:for="{{agtDocRows}}" wx:key="key">
+          <view class="agt-doc-row__main">
+            <view class="agt-doc-row__head">
+              <text class="agt-doc-row__type">{{item.title}}</text>
             </view>
-            <view
-              wx:if="{{item.invoice_status != 1 && item.invoice_status != 2 && !item.cancel_invoice_number}}"
-              class="qx-btn active query-status-btn"
-              data-kind="invoice"
-              bindtap="queryAgtStatus"
-            >{{lang.queryStatus}}</view>
+            <view class="agt-doc-row__status">
+              <text class="agt-doc-row__pill agt-doc-row__pill--{{item.local.tone}}">{{item.local.text}}</text>
+            </view>
+            <view class="agt-doc-row__no" wx:if="{{item.docNo}}">{{item.docNo}}</view>
+            <view class="agt-doc-row__hint" wx:if="{{item.agtHint}}">{{item.agtHint}}</view>
           </view>
-        </view>
-        <view class="status-row">
-          <view class="status-row__label">{{lang.s_status}}</view>
-          <view class="status-row__body">
-            <view class="status-row__texts">
-              <text style="color: #ff0000;" wx:if="{{item.cancel_receipt_number}}">{{lang.yqx_status}}</text>
-              <text style="color: #ff0000;" wx:elif="{{item.receipt_status == 1}}">{{lang.wkj_receipt_status}}</text>
-              <text style="color: #ff0000;" wx:elif="{{item.receipt_status == 2}}">{{lang.ykj_status}}</text>
-              <text style="color: #ff0000;" wx:elif="{{item.receipt_status == 3}}">{{lang.bk_status}}</text>
-              <text style="color: #ff0000;" wx:elif="{{item.receipt_status == 4}}">{{lang.kjz_status}}</text>
-              <text style="color: #ff0000;" wx:elif="{{item.receipt_status == 5}}">{{lang.kjsb_status}}</text>
-              <text class="status-row__agt" wx:if="{{agt_receipt_status_text}}">{{agt_receipt_status_text}}</text>
-            </view>
+          <view class="agt-doc-row__actions">
             <view
-              wx:if="{{item.receipt_status != 1 && item.receipt_status != 2 && !item.cancel_receipt_number}}"
-              class="qx-btn active query-status-btn"
-              data-kind="receipt"
+              wx:if="{{item.canQuery}}"
+              class="agt-doc-btn agt-doc-btn--query {{querying_agt ? 'agt-doc-btn--disabled' : ''}}"
+              data-doc-type="{{item.key}}"
               bindtap="queryAgtStatus"
             >{{lang.queryStatus}}</view>
+            <view
+              wx:if="{{item.actionType}}"
+              class="agt-doc-btn agt-doc-btn--issue {{item.actionDisabled ? 'agt-doc-btn--disabled' : ''}}"
+              data-doc="{{item.key}}"
+              data-action-type="{{item.actionType}}"
+              bindtap="onAgtDocRowAction"
+            >{{item.actionLabel}}</view>
           </view>
         </view>
       </view>
     </view>
-  </view>
-  <view class="btn btn-vertical">
-    <block>
-      <view
-        class="btn-item {{(!is_return || !canIssueAgtFt || submitting_agt_ft) ? 'btn-return' : ''}}"
-        bindtap="{{(is_return && canIssueAgtFt && !submitting_agt_ft) ? 'submitAgtFt' : ''}}"
-      >
-        <view class="btn-item-inner">
-          <view class="btn-item-title">{{lang.ftBtn}}</view>
-          <view class="btn-item-sub">{{lang.submitPrintFt}}</view>
-        </view>
-      </view>
-      <!-- 打印收据 开始 抄表员不显示收据 -->
-      <view class="btn-item {{is_return ? '' : 'btn-return'}}" bindtap="{{is_return ?'printWaterInfo':''}}" wx:if="{{ source == 'business-hall' }}">
-        <view class="btn-item-inner">
-          <view class="btn-item-title">{{btnName.printOther}}</view>
-        </view>
-      </view>
-      <!-- 打印 结束-->
-      <!-- 打印发票 开始-->
-      <view class="btn-item {{is_return ? '' : 'btn-return'}}" bindtap="{{is_return ?'blueToothInvoice':''}}" wx:if="{{ source == 'search-person' }}">
-        <view class="btn-item-inner">
-          <view class="btn-item-title">{{btnName.invoice}}</view>
-        </view>
-      </view>
-      <!-- 打印发票 结束-->
-      <!-- 取消发票 -->
-      <!-- <view class="btn-item btn-item-2"  style="border-left: 1px solid #ebeef5;" bindtap="{{is_return ?'blueToothInvoice':''}}" >
-        取消
-      </view> -->
-    </block>
   </view>
 
 

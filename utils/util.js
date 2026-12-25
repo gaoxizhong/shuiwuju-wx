@@ -226,6 +226,8 @@ function isAgtValidationPending(res, hints) {
   const { validationStatus, docStatus } = getAgtDocStatuses(res)
   // 已有明确无效态，不算 pending
   if (validationStatus === 'I' || docStatus === 'I') return false
+  // P=处理中（AGT 文档）；与空状态不同，属 pending
+  if (validationStatus === 'P' || docStatus === 'P') return true
   if (data.rate_limited === true) return true
   const h = hints || {}
   const hasDocNo = !!(data.document_no || data.documentNo
@@ -303,12 +305,85 @@ function getAgtPayLogBusinessStatus(item, estadoRes) {
   return Number.isFinite(n) ? n : 0
 }
 
+function isAgtObterNcResponse(estadoRes) {
+  const data = getAgtInvoiceData(estadoRes)
+  const t = String(data.document_type || data.documentType || '').toUpperCase()
+  return t === 'NC'
+}
+
 function isAgtPayLogRedInkDone(item, estadoRes) {
   const data = getAgtInvoiceData(estadoRes)
   if (getAgtPayLogBusinessStatus(item, estadoRes) === 6) return true
   if (data.credit_note_ok === true || data.nc_ok === true) return true
   if (item && (item.agt_business_status === 6 || item.agt_invoice_status === 6)) return true
+  // 后端或查询已落库冲红号 → 视为税局侧已冲红，删除时勿再次 issue NC
+  if (item && item.cancel_invoice_number) return true
+  if (estadoRes && isAgtObterNcResponse(estadoRes) && isAgtValidationPassed(estadoRes)) {
+    return true
+  }
   return false
+}
+
+/**
+ * 将 obter 结果合并到缴费记录 item（仅内存/展示；持久化依赖后端在 issue/obter 时回写）
+ * @param {Object} item
+ * @param {'FT'|'FR'|'RG'|'NC'} kind
+ * @param {Object} res obter 响应
+ */
+function mergePayLogItemFromAgtObter(item, kind, res) {
+  const base = Object.assign({}, item || {})
+  const documentNo = String(mergeAgtDocumentNo(null, res) || '').trim()
+  const requestId = extractAgtRequestId(res)
+  if (requestId) base.agt_request_id = requestId
+  const passed = isAgtValidationPassed(res)
+  const { validationStatus } = getAgtDocStatuses(res)
+  const data = getAgtInvoiceData(res)
+  const biz = getAgtPayLogBusinessStatus(base, res)
+  const ncConfirmed = kind === 'NC' && (
+    passed || biz === 6 || data.credit_note_ok === true || data.nc_ok === true
+  )
+
+  if (kind === 'NC') {
+    if (documentNo) base.cancel_invoice_number = documentNo
+    if (ncConfirmed) {
+      base.agt_business_status = 6
+      base.agt_invoice_status = 6
+      base.invoice_status = 6
+    }
+    return base
+  }
+  if (kind === 'FR') {
+    base.agt_document_type = 'FR'
+    if (documentNo) {
+      base.agt_document_no = documentNo
+      base.invoice_code = documentNo
+      base.bill_invoice_code = documentNo
+      base.bill_fr_code = documentNo
+    }
+    if (passed) base.invoice_status = 2
+    return base
+  }
+  if (kind === 'RG') {
+    base.agt_document_type = 'RG'
+    if (documentNo) base.agt_document_no = documentNo
+    if (passed) base.receipt_status = 2
+    return base
+  }
+  base.agt_document_type = 'FT'
+  if (documentNo) {
+    base.invoice_code = documentNo
+    base.agt_document_no = documentNo
+    base.bill_invoice_code = documentNo
+  }
+  if (passed) {
+    base.invoice_status = 2
+  } else if (validationStatus === 'I') {
+    base.invoice_status = 5
+    base.invoice_code = ''
+    base.agt_document_no = ''
+    base.bill_invoice_code = ''
+  }
+  return base
 }
 
 /**
@@ -324,7 +399,10 @@ function resolveAgtPayLogDeleteGate(item, estadoRes) {
     return 'forbid_issuing'
   }
   const data = getAgtInvoiceData(estadoRes)
-  const localIssued = item && item.invoice_status == 2 && !item.cancel_invoice_number
+  const {
+    isPayLogInvoiceMarkedIssued,
+  } = require('./agtInvoiceStatusGuard')
+  const localIssued = isPayLogInvoiceMarkedIssued(item)
   const hasCode = !!(item && (item.bill_invoice_code || item.agt_document_no))
     || !!(data.document_no || data.documentNo)
   const agtValid = isAgtValidationPassed(estadoRes)
@@ -360,7 +438,10 @@ function isFrCombinedIssued(item) {
   if (frCode) return true
   const agtNo = String(item.agt_document_no || item.bill_invoice_code || '')
   if (/^FR[\s/]/i.test(agtNo)) return true
-  const invoiceDone = item.invoice_status == 2 && !item.cancel_invoice_number
+  const {
+    isPayLogInvoiceMarkedIssued,
+  } = require('./agtInvoiceStatusGuard')
+  const invoiceDone = isPayLogInvoiceMarkedIssued(item)
   const receiptDone = item.receipt_status == 2 && !item.cancel_receipt_number
   return invoiceDone && receiptDone
 }
@@ -428,7 +509,10 @@ function resolveAgtObterDocumentType(hints) {
   if (item) {
     const frCode = item.bill_fr_code || item.fr_code || item.agt_fr_no
     if (frCode) return 'FR'
-    const invoiceDone = item.invoice_status == 2 && !item.cancel_invoice_number
+    const {
+      isPayLogInvoiceMarkedIssued,
+    } = require('./agtInvoiceStatusGuard')
+    const invoiceDone = isPayLogInvoiceMarkedIssued(item)
     const receiptDone = item.receipt_status == 2 && !item.cancel_receipt_number
     if (invoiceDone && receiptDone && !item.bill_invoice_code && !item.agt_document_no) {
       return 'FR'
@@ -438,21 +522,29 @@ function resolveAgtObterDocumentType(hints) {
   return pick(h.defaultType) || 'FT'
 }
 
+/** 提交 obter 时的 document_type：接口用 RC，前端 UI 常用 RG */
+function normalizeObterDocumentTypeForApi(docType, options) {
+  const opts = options || {}
+  if (opts.ncOnly) return 'NC'
+  const t = String(docType || 'FT').toUpperCase()
+  if (t === 'NC') return 'NC'
+  if (t === 'RG' || t === 'RC') return 'RC'
+  if (t === 'FT' || t === 'FR' || t === 'FA') return t
+  return 'FT'
+}
+
 /**
- * 组装 obter_agt_estado 请求体（不向后端传 item）
+ * 组装 tr_obter_agt_estado 请求体（不向后端传 item）
  *
- * ⚠️ 后端 tr_obter_agt_estado 只认三种查法（报错原文）：
- *   "request_id 不能为空（也可传 submission_id, 或 user_pay_log_id + document_type=NC）"
- *   1) request_id
- *   2) submission_id
- *   3) user_pay_log_id + document_type='NC'
- * 传 `user_pay_log_id + FT/FR/RG` 会被后端直接判 400 —— 按缴费记录查时票种只能是 NC。
- * 因此这里按 request_id → submission_id → (user_pay_log_id + NC) 的顺序选查法。
+ * 三选一主键：request_id / submission_id / 业务单 ID（user_pay_log_id 或 demand_note_id）
+ * document_type：原票 FT/FR/RC；查冲红须传 NC；不传则后端取该业务最新一条
  *
  * @param {Object} data
- * @param {Object} [data.item]         缴费记录（仅前端用：推断票种 / 取 request_id）
- * @param {string} [data.defaultType]  票种推断失败时的默认值
- * @param {boolean} [data.ncQuery]     true：强制走 NC 查法（冲红后的状态轮询）
+ * @param {Object} [data.item]              缴费/收费单（仅前端：推断票种、取 id）
+ * @param {string} [data.defaultType]       票种推断失败默认 FT
+ * @param {boolean} [data.ncQuery]          true：强制 document_type=NC（冲红轮询）
+ * @param {string} [data.source_type]       user_pay_log | user_pay_demand_note
+ * @param {number} [data.source_id]         与 source_type 搭配
  */
 function normalizeObterAgtEstadoParams(data) {
   const raw = Object.assign({}, data || {})
@@ -463,12 +555,13 @@ function normalizeObterAgtEstadoParams(data) {
   const ncQuery = !!raw.ncQuery
   delete raw.ncQuery
 
-  const docType = resolveAgtObterDocumentType({
-    document_type: ncQuery ? '' : raw.document_type,
+  const inferredDoc = resolveAgtObterDocumentType({
+    document_type: ncQuery ? 'NC' : raw.document_type,
     document_no: raw.document_no,
     item,
     defaultType,
   })
+  const apiDocType = normalizeObterDocumentTypeForApi(inferredDoc, { ncOnly: ncQuery })
 
   const requestId = String(
     raw.request_id
@@ -477,56 +570,96 @@ function normalizeObterAgtEstadoParams(data) {
     || ''
   ).trim()
   const submissionId = raw.submission_id
-    || (item && (item.submission_id || item.agt_submission_id))
+    || (item && (item.submission_id || item.agt_submission_id || item.agt_invoice_submission_id))
     || 0
+
+  const sourceType = String(
+    raw.source_type || (item && item.source_type) || ''
+  ).trim()
   const payLogId = raw.user_pay_log_id
+    || (item && sourceType === 'user_pay_log' && item.id)
+    || (item && !sourceType && item.id && !raw.demand_note_id ? item.id : null)
+  const demandNoteId = raw.demand_note_id
+    || (sourceType === 'user_pay_demand_note' && (raw.source_id || (item && item.id)))
+    || 0
+
+  const ncRequestId = String(
+    raw.nc_request_id
+    || (item && (item.agt_nc_request_id || item.nc_request_id || item.agt_credit_request_id))
+    || ''
+  ).trim()
 
   const out = {}
   if (raw.document_no) out.document_no = raw.document_no
+
+  // NC + 缴费记录：后端契约示例仅 user_pay_log_id + document_type（勿带 source_type / poll）
+  if (apiDocType === 'NC' && payLogId && !ncRequestId) {
+    return {
+      user_pay_log_id: Number(payLogId),
+      document_type: 'NC',
+    }
+  }
+  if (apiDocType === 'NC' && ncRequestId) {
+    return {
+      request_id: ncRequestId,
+      document_type: 'NC',
+    }
+  }
+
   if (raw.poll != null) out.poll = raw.poll
   if (raw.poll_times != null) out.poll_times = raw.poll_times
   if (raw.poll_interval != null) out.poll_interval = raw.poll_interval
 
-  // 1) request_id —— 后端首选查法
+  // 1) request_id（开票成功后推荐）
   if (!ncQuery && requestId) {
     out.request_id = requestId
-    out.document_type = docType
+    out.document_type = apiDocType
     return out
   }
-  // 2) submission_id
+  // 2) submission_id（本地 agt_invoice_submission_id）
   if (!ncQuery && submissionId) {
     out.submission_id = submissionId
-    out.document_type = docType
+    out.document_type = apiDocType
     return out
   }
-  // 3) 只剩 user_pay_log_id —— 后端仅接受 document_type='NC'
-  if (payLogId) out.user_pay_log_id = payLogId
-  out.document_type = 'NC'
+  // 3) 业务单 ID + 票种
+  if (demandNoteId) {
+    out.demand_note_id = demandNoteId
+    if (sourceType) out.source_type = sourceType
+    else out.source_type = 'user_pay_demand_note'
+    out.document_type = apiDocType
+    return out
+  }
+  if (payLogId) {
+    out.user_pay_log_id = payLogId
+    if (sourceType) out.source_type = sourceType
+    out.document_type = apiDocType
+    return out
+  }
+  if (raw.source_id && sourceType) {
+    out.source_id = raw.source_id
+    out.source_type = sourceType
+    out.document_type = apiDocType
+    return out
+  }
   return out
 }
 
 /**
- * 推断一次 obter_agt_estado 调用实际会用哪种查法（与 normalizeObterAgtEstadoParams 同源）。
- * 'pay_log_nc' 表示按缴费记录 + NC 口径查 —— 拿到的是冲红/该缴费记录的当前单据状态，
- * 不一定能代表 FT/FR/RG 发票本身的状态，调用方据此避免做出误判。
- * @returns {'request_id'|'submission_id'|'pay_log_nc'|'none'}
+ * 推断 obter 实际查法（与 normalizeObterAgtEstadoParams 同源）
+ * @returns {'request_id'|'submission_id'|'pay_log'|'pay_log_nc'|'demand_note'|'demand_note_nc'|'source'|'none'}
  */
 function resolveAgtObterLookupForm(data) {
-  const raw = Object.assign({}, data || {})
-  const item = raw.item
-  const ncQuery = !!raw.ncQuery
-  const requestId = String(
-    raw.request_id
-    || raw.requestID
-    || (item && (item.agt_request_id || item.request_id || item.agt_requestId || ''))
-    || ''
-  ).trim()
-  const submissionId = raw.submission_id
-    || (item && (item.submission_id || item.agt_submission_id))
-    || 0
-  if (!ncQuery && requestId) return 'request_id'
-  if (!ncQuery && submissionId) return 'submission_id'
-  if (raw.user_pay_log_id) return 'pay_log_nc'
+  const normalized = normalizeObterAgtEstadoParams(data)
+  if (normalized.request_id) return 'request_id'
+  if (normalized.submission_id) return 'submission_id'
+  if (normalized.demand_note_id) {
+    return normalized.document_type === 'NC' ? 'demand_note_nc' : 'demand_note'
+  }
+  if (normalized.user_pay_log_id) {
+    return normalized.document_type === 'NC' ? 'pay_log_nc' : 'pay_log'
+  }
+  if (normalized.source_id && normalized.source_type) return 'source'
   return 'none'
 }
 
@@ -544,6 +677,35 @@ function mergeAgtDocumentNo(issueRes, estadoRes) {
     || (fromIssue.submission && (fromIssue.submission.document_no || fromIssue.submission.documentNo))
     || ''
   )
+}
+
+/** 仅从 tr_issue_agt_invoice 开票响应取票号 */
+function extractAgtDocumentNoFromIssue(issueRes) {
+  return mergeAgtDocumentNo(issueRes, null)
+}
+
+/**
+ * 开票接口已返回 document_no 且无明显失败 → 可跳过 obter、「仍打印」确认，直接打小票
+ */
+function isAgtIssueDocumentReadyForPrint(issueRes) {
+  const doc = extractAgtDocumentNoFromIssue(issueRes)
+  if (!doc) return false
+  if (isAgtValidationPassed(issueRes)) return true
+  const { validationStatus, docStatus } = getAgtDocStatuses(issueRes)
+  if (validationStatus === 'I' || docStatus === 'I') return false
+  const payload = (issueRes && issueRes.data) || issueRes || {}
+  const data = getAgtInvoiceData(issueRes)
+  if (payload.success === false || data.success === false) return false
+  if (data.submit_result && data.submit_result.success === false) return false
+  if (data.error || payload.error) return false
+  return true
+}
+
+/** 校验通过(V) 或开票已给出可打印票号 */
+function shouldDirectPrintAgtAfterIssue(issueRes, finalRes) {
+  const res = finalRes || issueRes
+  if (isAgtValidationPassed(res)) return true
+  return isAgtIssueDocumentReadyForPrint(issueRes)
 }
 
 /** AGT 买方 NIF 兜底占位值（未标识买方的国内纳税人可用） */
@@ -678,14 +840,21 @@ module.exports = {
   isAgtValidationPassed,
   extractAgtRequestId,
   mergeAgtDocumentNo,
+  extractAgtDocumentNoFromIssue,
+  isAgtIssueDocumentReadyForPrint,
+  shouldDirectPrintAgtAfterIssue,
   getAgtPayLogBusinessStatus,
   isAgtPayLogRedInkDone,
+  isAgtObterNcResponse,
+  mergePayLogItemFromAgtObter,
   resolveAgtPayLogDeleteGate,
   resolveAgtObterDocumentType,
   normalizeObterAgtEstadoParams,
   resolveAgtObterLookupForm,
+  normalizeObterDocumentTypeForApi,
   resolveAgtIssueDocumentType,
   isAgtDocumentFr,
   isFrCombinedIssued,
   isRgAgtIssued,
+  ...require('./agtInvoiceStatusGuard'),
 }

@@ -26,6 +26,8 @@ const {
   getAgtErrorDescription,
   isAgtRegistarUnauthorized,
   isAgtFtSkipped,
+  shouldDirectPrintAgtAfterIssue,
+  isAgtIssueDocumentReadyForPrint,
 } = require('./../../utils/util')
 const {
   new_payWater,
@@ -393,9 +395,6 @@ Page({
     if (req) {
       form.agt_request_id = req
     }
-    if (validated) {
-      form.invoice_status = 2
-    }
     const validationDone = validated === true
     const retryable = !validationDone && !!(req || doc || this.data.pay_log_id)
     this.setData({
@@ -494,27 +493,41 @@ Page({
         validated: false,
       })
 
-      const doPrint = (no) => {
+      const doPrint = (no, opts) => {
         const printNo = no || documentNo || that.data.agt_document_no
-        that.updateInvoiceIssued(printNo, requestId)
+        const validated = !(opts && opts.validated === false)
+        if (validated) {
+          that.updateInvoiceIssued(printNo, requestId)
+        } else {
+          that.persistAgtIssueMeta({
+            requestId,
+            documentNo: printNo,
+            validated: false,
+          })
+          that.setData({ agt_invoice_retryable: true })
+        }
         finishSuccess()
         that.blueToothPrint(printNo)
       }
 
-      if (that.isAgtIssueSuccess(finalRes)) {
+      const res = finalRes || issueRes
+      const agtHints = { documentNo, requestId }
+      if (documentNo && shouldDirectPrintAgtAfterIssue(issueRes, finalRes)) {
+        const validated = that.isAgtIssueSuccess(finalRes)
         wx.showToast({
-          title: otherInvoices.agtSuccessTitle,
+          title: validated
+            ? otherInvoices.agtSuccessTitle
+            : (otherInvoices.agtInvoiceNo + ': ' + documentNo),
           icon: 'none',
         })
-        doPrint(documentNo)
+        doPrint(documentNo, { validated })
         return
       }
 
-      const res = finalRes || issueRes
-      const agtHints = { documentNo, requestId }
       if (isAgtValidationPending(res, agtHints)) {
         that.setData({ agt_invoice_retryable: true })
-        if (documentNo) {
+        // 续查 obter 拿到票号、但本次未走开票返回 → 仍弹「仍打印」
+        if (documentNo && !isAgtIssueDocumentReadyForPrint(issueRes)) {
           wx.showModal({
             title: otherInvoices.agtPending,
             content: `${otherInvoices.agtPendingPrintConfirm}\n${otherInvoices.agtInvoiceNo}: ${documentNo}`,
@@ -522,7 +535,7 @@ Page({
             cancelText: (getApp().globalData.lang.dialog || {}).cancelText || 'Cancel',
             success: (r) => {
               if (r.confirm) {
-                doPrint(documentNo)
+                doPrint(documentNo, { validated: false })
               } else {
                 finishFail()
               }
@@ -538,8 +551,7 @@ Page({
       that.setData({
         agt_invoice_retryable: !!(requestId || documentNo || paymentId),
       })
-      // 已拿到 AGT 票号时不强制拦死：失败弹窗也提供「仍打印」出口
-      if (documentNo) {
+      if (documentNo && !isAgtIssueDocumentReadyForPrint(issueRes)) {
         wx.showModal({
           title: otherInvoices.agtIssueFail,
           content: `${otherInvoices.agtFailPrintAnyway || otherInvoices.agtPendingPrintConfirm}\n${otherInvoices.agtInvoiceNo}: ${documentNo}`,
@@ -548,7 +560,7 @@ Page({
           cancelText: (lang.dialog || {}).cancelText || 'Cancel',
           success: (r) => {
             if (r.confirm) {
-              doPrint(documentNo)
+              doPrint(documentNo, { validated: false })
             } else {
               finishFail()
             }
@@ -587,6 +599,7 @@ Page({
     if (that.shouldResumeAgtByQuery({ resumeByPayLog: opts.resumeByPayLog })) {
       const queryParams = {
         document_type: documentType,
+        source_type: 'user_pay_log',
       }
       if (that.data.agt_request_id) {
         queryParams.request_id = that.data.agt_request_id

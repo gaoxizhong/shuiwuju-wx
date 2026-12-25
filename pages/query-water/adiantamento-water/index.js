@@ -8,6 +8,7 @@ const {
   extractAgtRequestId,
   isAgtValidationPassed,
   isAgtValidationPending,
+  shouldDirectPrintAgtAfterIssue,
   getAgtValidationErrors,
 } = require('../../../utils/util')
 const {
@@ -256,35 +257,17 @@ Factura Automatica`,
           that.getUserBluetoolthInfoData(that.verifyBlueToothPrint)
         })
       }
-      if (isAgtValidationPassed(finalRes)) {
+      if (documentNo && shouldDirectPrintAgtAfterIssue(issueRes, finalRes)) {
         wx.showToast({
-          title: oi.agtSuccessTitle,
+          title: isAgtValidationPassed(finalRes)
+            ? oi.agtSuccessTitle
+            : `${oi.agtInvoiceNo}: ${documentNo}`,
           icon: 'none',
         })
         goPrint()
         return
       }
       const res = finalRes || issueRes
-      if (isAgtValidationPending(res) && documentNo) {
-        that.setData({
-          agt_document_no: documentNo,
-          agt_request_id: requestId,
-        })
-        wx.showModal({
-          title: oi.agtPending,
-          content: `${oi.agtPendingPrintConfirm}\n${oi.agtInvoiceNo}: ${documentNo}`,
-          confirmText: oi.printAnywayBtn || oi.printAnyway,
-          cancelText: lang.dialog.cancelText,
-          success(r) {
-            if (r.confirm) {
-              goPrint()
-            } else {
-              that.setData({ faSubmitting: false })
-            }
-          },
-        })
-        return
-      }
       that.setData({ faSubmitting: false })
       const errors = getAgtValidationErrors(res)
       wx.showToast({
