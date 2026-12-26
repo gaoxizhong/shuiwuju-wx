@@ -386,12 +386,12 @@ Page({
       mask: true,
     })
     let agtQueryFailed = false
+    // 票种按编号前两位字母判断（FT/FR），勿写死 FT
     return obterAgtEstado({
       user_pay_log_id: item.id,
       source_type: 'user_pay_log',
       item,
       defaultType: 'FT',
-      document_type: 'FT',
     }).catch((err) => {
       // 门禁查询失败：降级为「仅按本地缴费记录状态判定」，不再直接堵死删除。
       // 本地已开票 → 仍走冲红；本地无票 → 直接删（与既有门禁语义一致）。

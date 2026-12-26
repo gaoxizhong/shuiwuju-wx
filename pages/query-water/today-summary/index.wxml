@@ -55,14 +55,15 @@
             <text>{{today_cheque_amount}}（KZ）</text>
           </view>
         </view>
-        <view class="general-data" style="margin-right: 8rpx;">
+        <!-- 暂隐藏 FT / FR 汇总展示 -->
+        <view class="general-data" style="margin-right: 8rpx;" wx:if="{{false}}">
           <text>{{lang.ftStat}}</text>
           <view class="general-data-font">
             <text>{{today_ft_count}}（{{ lang.num }}）</text>
             <text>{{today_ft_amount}}（KZ）</text>
           </view>
         </view>
-        <view class="general-data">
+        <view class="general-data" wx:if="{{false}}">
           <text>{{lang.frStat}}</text>
           <view class="general-data-font">
             <text>{{today_fr_count}}（{{ lang.num }}）</text>

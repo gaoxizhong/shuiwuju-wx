@@ -25,32 +25,44 @@
         <view class="info-item__label">{{lang.money}}</view>
         <view class="info-item__info">{{total_money}}（KZ）</view>
       </view>
-      <!-- 优惠 -->
-      <van-cell-group>
-        <van-field type="digit" custom-style="flex-direction: column;" title-width="100%" required error="{{no_error}}" bind:blur="handleReading"  bind:change="handleInputMoney" label="{{lang.paid_total_money}}  (KZ)" model:value="{{ paid_total_money }}" placeholder="{{lang.paid_total_money}}" readonly="{{itemInfo.pay_status == 1}}" />
-      </van-cell-group>
-      <van-cell-group>
-        <van-field custom-style="flex-direction: column;" title-width="100%" readonly required error="{{pay_type_error}}" label="{{lang.pay_type}}" model:value="{{ pay_text }}" placeholder="{{lang.pay_type}}" bindtap="{{itemInfo.pay_status == 1?'': 'showPayPopup'}}"/>
-      </van-cell-group>
-      <van-cell-group>
-
-        <van-field type="digit" custom-style="flex-direction: column;" title-width="100%" required error="{{ check_num_error }}" label="{{lang.cheque_number}}" model:value="{{ cheque_number }}" placeholder="{{lang.cheque_number}}" wx:if="{{ showCheck }}" />
-        
-      </van-cell-group>
+      <!-- 形式发票不收款，隐藏实缴/支付方式；正式收费才展示 -->
+      <block wx:if="{{itemInfo.type != 2}}">
+        <van-cell-group>
+          <van-field type="digit" custom-style="flex-direction: column;" title-width="100%" required error="{{no_error}}" bind:blur="handleReading"  bind:change="handleInputMoney" label="{{lang.paid_total_money}}  (KZ)" model:value="{{ paid_total_money }}" placeholder="{{lang.paid_total_money}}" readonly="{{itemInfo.pay_status == 1}}" />
+        </van-cell-group>
+        <van-cell-group>
+          <van-field custom-style="flex-direction: column;" title-width="100%" readonly required error="{{pay_type_error}}" label="{{lang.pay_type}}" model:value="{{ pay_text }}" placeholder="{{lang.pay_type}}" bindtap="{{itemInfo.pay_status == 1?'': 'showPayPopup'}}"/>
+        </van-cell-group>
+        <van-cell-group>
+          <van-field type="digit" custom-style="flex-direction: column;" title-width="100%" required error="{{ check_num_error }}" label="{{lang.cheque_number}}" model:value="{{ cheque_number }}" placeholder="{{lang.cheque_number}}" wx:if="{{ showCheck }}" />
+        </van-cell-group>
+      </block>
+      <view class="info-item" wx:if="{{itemInfo.type == 2 && itemInfo.proforma_number}}">
+        <view class="info-item__label">{{lang.proformaNoLabel}}</view>
+        <view class="info-item__info">{{itemInfo.proforma_number}}</view>
+      </view>
     </view>
   </view>
-  <view class="btn btn-vertical">
-    <view class="btn-item {{(!is_return || (itemInfo.pay_status == 1 && itemInfo.type != 2)) ? 'btn-return' : ''}}" data-type="FT" bindtap="{{(!is_return || (itemInfo.pay_status == 1 && itemInfo.type != 2)) ? '' : 'openDocPay'}}">
+  <!-- 正式收费 type=1：AGT FT/FR/RG -->
+  <view class="btn btn-vertical" wx:if="{{itemInfo.type != 2}}">
+    <view class="btn-item {{(!is_return || (itemInfo.pay_status == 1 && !agt_invoice_retryable)) ? 'btn-return' : ''}}" data-type="FT" bindtap="{{(!is_return || (itemInfo.pay_status == 1 && !agt_invoice_retryable)) ? '' : 'openDocPay'}}">
       <view>{{lang.ftBtn}}</view>
       <view class="btn-item-sub">{{lang.ftSub}}</view>
     </view>
-    <view class="btn-item {{(!is_return || (itemInfo.pay_status == 1 && itemInfo.type != 2)) ? 'btn-return' : ''}}" data-type="FR" bindtap="{{(!is_return || (itemInfo.pay_status == 1 && itemInfo.type != 2)) ? '' : 'openDocPay'}}">
+    <view class="btn-item {{(!is_return || (itemInfo.pay_status == 1 && !agt_invoice_retryable)) ? 'btn-return' : ''}}" data-type="FR" bindtap="{{(!is_return || (itemInfo.pay_status == 1 && !agt_invoice_retryable)) ? '' : 'openDocPay'}}">
       <view>{{lang.frBtn}}</view>
       <view class="btn-item-sub">{{lang.frSub}}</view>
     </view>
     <view class="btn-item {{is_return && !rcDisabled ? '' : 'btn-return'}}" data-type="RG" bindtap="{{is_return && !rcDisabled ? 'openDocPay' : ''}}">
       <view>{{lang.rcBtn}}</view>
       <view class="btn-item-sub">{{lang.rcSub}}</view>
+    </view>
+  </view>
+  <!-- 形式发票 type=2：仅本地打印，不接 AGT -->
+  <view class="btn btn-vertical" wx:if="{{itemInfo.type == 2}}">
+    <view class="btn-item {{is_return ? '' : 'btn-return'}}" bindtap="{{is_return ? 'printProforma' : ''}}">
+      <view>{{lang.printProformaBtn}}</view>
+      <view class="btn-item-sub">{{lang.printProformaSub}}</view>
     </view>
   </view>
   <!-- 缴费 -->

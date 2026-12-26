@@ -326,6 +326,7 @@ function isAgtPayLogRedInkDone(item, estadoRes) {
 
 /**
  * 将 obter 结果合并到缴费记录 item（仅内存/展示；持久化依赖后端在 issue/obter 时回写）
+ * 实际票种优先按返回编号前两位判断，避免 UI 传错 kind 时把 FR 成功写进 receipt_status
  * @param {Object} item
  * @param {'FT'|'FR'|'RG'|'NC'} kind
  * @param {Object} res obter 响应
@@ -339,11 +340,18 @@ function mergePayLogItemFromAgtObter(item, kind, res) {
   const { validationStatus } = getAgtDocStatuses(res)
   const data = getAgtInvoiceData(res)
   const biz = getAgtPayLogBusinessStatus(base, res)
-  const ncConfirmed = kind === 'NC' && (
+  const uiKind = String(kind || '').toUpperCase()
+  // NC 以调用方为准；其余以票号前缀为准（防止 FR 成功被当成 RG 改收据状态）
+  const kindFromNo = detectAgtDocTypeFromNumber(documentNo)
+  const effectiveKind = uiKind === 'NC'
+    ? 'NC'
+    : (kindFromNo || uiKind || 'FT')
+
+  const ncConfirmed = effectiveKind === 'NC' && (
     passed || biz === 6 || data.credit_note_ok === true || data.nc_ok === true
   )
 
-  if (kind === 'NC') {
+  if (effectiveKind === 'NC') {
     if (documentNo) base.cancel_invoice_number = documentNo
     if (ncConfirmed) {
       base.agt_business_status = 6
@@ -352,7 +360,7 @@ function mergePayLogItemFromAgtObter(item, kind, res) {
     }
     return base
   }
-  if (kind === 'FR') {
+  if (effectiveKind === 'FR') {
     base.agt_document_type = 'FR'
     if (documentNo) {
       base.agt_document_no = documentNo
@@ -360,16 +368,17 @@ function mergePayLogItemFromAgtObter(item, kind, res) {
       base.bill_invoice_code = documentNo
       base.bill_fr_code = documentNo
     }
+    // FR 只更新发票字段，绝不改 receipt_status
     if (passed) base.invoice_status = 2
     return base
   }
-  if (kind === 'RG') {
+  if (effectiveKind === 'RG' || effectiveKind === 'RC') {
     base.agt_document_type = 'RG'
     if (documentNo) base.agt_document_no = documentNo
     if (passed) base.receipt_status = 2
     return base
   }
-  base.agt_document_type = 'FT'
+  base.agt_document_type = effectiveKind === 'FA' ? 'FA' : 'FT'
   if (documentNo) {
     base.invoice_code = documentNo
     base.agt_document_no = documentNo
@@ -417,6 +426,20 @@ function resolveAgtPayLogDeleteGate(item, estadoRes) {
 
 const AGT_DOC_TYPE_RE = /^(FT|FR|FA|RG|NC)$/i
 
+/**
+ * 按 AGT 编号前两位字母判断票种（如 "FT 0001/2026" → FT）
+ * @param {string} docNo
+ * @returns {string} FT|FR|FA|RG|NC|''
+ */
+function detectAgtDocTypeFromNumber(docNo) {
+  const s = String(docNo || '').trim().toUpperCase()
+  if (!s) return ''
+  const m = s.match(/^([A-Z]{2})(?=[\s/\-]|$)/)
+  if (!m) return ''
+  const t = m[1]
+  return AGT_DOC_TYPE_RE.test(t) ? t : ''
+}
+
 /** UI/业务 payDocType → AGT tr_issue_agt_invoice 的 document_type */
 function resolveAgtIssueDocumentType(payDocType) {
   const t = String(payDocType || 'FR').toUpperCase()
@@ -426,6 +449,10 @@ function resolveAgtIssueDocumentType(payDocType) {
 }
 
 function isAgtDocumentFr(item) {
+  const fromNo = detectAgtDocTypeFromNumber(
+    (item && (item.agt_document_no || item.invoice_code || item.bill_invoice_code || item.bill_fr_code || item.fr_code)) || ''
+  )
+  if (fromNo === 'FR') return true
   const t = String((item && (item.agt_document_type || item.document_type)) || '').toUpperCase()
   return t === 'FR'
 }
@@ -436,8 +463,8 @@ function isFrCombinedIssued(item) {
   if (isAgtDocumentFr(item)) return true
   const frCode = item.bill_fr_code || item.fr_code || item.agt_fr_no || ''
   if (frCode) return true
-  const agtNo = String(item.agt_document_no || item.bill_invoice_code || '')
-  if (/^FR[\s/]/i.test(agtNo)) return true
+  const agtNo = String(item.agt_document_no || item.bill_invoice_code || item.invoice_code || '')
+  if (detectAgtDocTypeFromNumber(agtNo) === 'FR') return true
   const {
     isPayLogInvoiceMarkedIssued,
   } = require('./agtInvoiceStatusGuard')
@@ -447,14 +474,15 @@ function isFrCombinedIssued(item) {
 }
 
 function isRgAgtIssued(item, agtDocumentNo) {
+  const no = String(agtDocumentNo || (item && (item.agt_document_no || item.invoice_code || item.bill_invoice_code)) || '')
+  if (detectAgtDocTypeFromNumber(no) === 'RG') return true
   const t = String((item && item.agt_document_type) || '').toUpperCase()
-  if (t === 'RG') return true
-  const no = String(agtDocumentNo || (item && item.agt_document_no) || '')
-  return /^RG[\s/]/i.test(no)
+  return t === 'RG'
 }
 
 /**
  * 推断 tr_obter_agt_estado 的 document_type（与开票类型一致）
+ * 查询时优先按编号前两位字母判断；NC 显式指定时除外
  * @param {Object} [hints]
  * @param {string} [hints.document_type]
  * @param {string} [hints.agt_document_type]
@@ -469,20 +497,12 @@ function resolveAgtObterDocumentType(hints) {
     const t = String(v || '').trim().toUpperCase()
     return AGT_DOC_TYPE_RE.test(t) ? t : ''
   }
-  const payDocUi = String(h.payDocType || '').toUpperCase()
-  if (payDocUi === 'RC' || payDocUi === 'RG') return 'RG'
 
-  let docType = pick(h.document_type)
-  if (docType) return docType
-  docType = pick(h.agt_document_type || h.payDocType)
-  if (docType) return docType
+  // 冲红查询必须显式 NC，不可被原票编号（FT/FR）覆盖
+  const explicitType = pick(h.document_type)
+  if (explicitType === 'NC') return 'NC'
 
   const item = h.item
-  if (item) {
-    docType = pick(item.agt_document_type || item.document_type)
-    if (docType) return docType
-  }
-
   const docNo = String(
     h.document_no || h.documentNo
     || (item && (
@@ -492,21 +512,26 @@ function resolveAgtObterDocumentType(hints) {
       || item.bill_fr_code
       || item.fr_code
       || item.agt_fr_no
+      || item.cancel_invoice_number
       || ''
     ))
+    || ''
   ).trim()
-  const head = docNo.toUpperCase()
-  if (head.indexOf('FR ') === 0 || head.startsWith('FR/') || head.startsWith('FR-')) {
-    return 'FR'
-  }
-  if (head.indexOf('FT ') === 0 || head.startsWith('FT/') || head.startsWith('FT-')) {
-    return 'FT'
-  }
-  if (head.indexOf('RG ') === 0 || head.startsWith('RG/') || head.startsWith('RG-')) {
-    return 'RG'
-  }
+  // 优先：编号前两位字母（FT/FR/RG/FA/NC）
+  const fromNo = detectAgtDocTypeFromNumber(docNo)
+  if (fromNo) return fromNo
+
+  if (explicitType) return explicitType
+
+  const payDocUi = String(h.payDocType || '').toUpperCase()
+  if (payDocUi === 'RC' || payDocUi === 'RG') return 'RG'
+
+  let docType = pick(h.agt_document_type || h.payDocType)
+  if (docType) return docType
 
   if (item) {
+    docType = pick(item.agt_document_type || item.document_type)
+    if (docType) return docType
     const frCode = item.bill_fr_code || item.fr_code || item.agt_fr_no
     if (frCode) return 'FR'
     const {
@@ -848,6 +873,7 @@ module.exports = {
   isAgtObterNcResponse,
   mergePayLogItemFromAgtObter,
   resolveAgtPayLogDeleteGate,
+  detectAgtDocTypeFromNumber,
   resolveAgtObterDocumentType,
   normalizeObterAgtEstadoParams,
   resolveAgtObterLookupForm,

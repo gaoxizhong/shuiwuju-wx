@@ -37,7 +37,8 @@
         </view>
       </view>
     </view>
-    <view class="quick-action box" wx:if="{{showQuickActionList.length}}">
+    <!-- 暂隐藏首页快捷入口（Acções Rápidas） -->
+    <view class="quick-action box" wx:if="{{false && showQuickActionList.length}}">
       <view class="title">
         <image src="/img/index/icon-index-2.png" mode="widthFix"/>
         <view class="title-text">

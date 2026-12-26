@@ -24,6 +24,7 @@ const {
   isFrCombinedIssued,
   isAgtDocumentFr,
   isRgAgtIssued,
+  detectAgtDocTypeFromNumber,
   getAgtDocStatuses,
   mergePayLogItemFromAgtObter,
 } = require('../../../utils/util')
@@ -176,13 +177,16 @@ Page({
     const item = this.data.item || {}
     const langUi = this.data.lang || {}
     const code = String(item.invoice_code || item.bill_invoice_code || item.agt_document_no || '').trim()
+    const codeType = detectAgtDocTypeFromNumber(code)
     const agtType = String(item.agt_document_type || '').toUpperCase()
     const frIssued = isFrCombinedIssued(item) || isAgtDocumentFr(item)
-    const rgIssued = isRgAgtIssued(item, code)
+    // 仅当编号确为 RG 时才视为 AGT 收据已开；勿把 FR 发票号传给 isRgAgtIssued
+    const rgCode = codeType === 'RG' ? code : ''
+    const rgIssued = isRgAgtIssued(item, rgCode)
     const ncDone = !!(item.cancel_invoice_number)
       || Number(item.invoice_status) === 6
       || Number(item.agt_business_status) === 6
-    const ftLocal = this.mapPayLogFieldStatus(item, 'invoice')
+    const invoiceLocal = this.mapPayLogFieldStatus(item, 'invoice')
     const rgLocal = this.mapPayLogFieldStatus(item, 'receipt')
     const hints = {
       FT: this.data.agt_status_text,
@@ -190,26 +194,50 @@ Page({
       RG: this.data.agt_receipt_status_text,
       NC: this.data.agt_nc_status_text,
     }
-    const ftDocNo = (!frIssued && !rgIssued && code) || (agtType === 'FT' && code) ? code : ''
-    const frDocNo = frIssued ? (code || item.bill_fr_code || item.fr_code || '') : ''
-    const rgDocNo = rgIssued ? code : ''
+    // FT/FR 共用 invoice_status / invoice_code，合并为一行「发票类型」
+    const invoiceDocType = (codeType === 'FT' || codeType === 'FR' || codeType === 'FA')
+      ? codeType
+      : (frIssued || agtType === 'FR' ? 'FR' : '')
+        || (agtType === 'FT' ? 'FT' : '')
+        || (Number(item.invoice_status) !== 1 || code ? 'FT' : '')
+    const invoiceDocNo = (codeType === 'FT' || codeType === 'FR' || codeType === 'FA' || !codeType)
+      ? code
+      : ''
+    const invoiceDocNoFinal = invoiceDocNo
+      || (frIssued ? String(item.bill_fr_code || item.fr_code || item.agt_fr_no || '').trim() : '')
+    const invoiceTitleBase = langUi.invoiceTypeLabel || '发票类型'
+    const invoiceTitle = invoiceDocType
+      ? `${invoiceTitleBase} · ${invoiceDocType}`
+      : invoiceTitleBase
+    const invoiceHint = (invoiceDocType === 'FR' ? hints.FR : hints.FT) || hints.FT
+    const invoiceStatusNum = Number(item.invoice_status)
+    const receiptStatusNum = Number(item.receipt_status)
+    // 已开具(2)、未开具(1)、已冲红：不展示查询
+    const canQueryInvoice = invoiceStatusNum !== 1
+      && invoiceStatusNum !== 2
+      && !item.cancel_invoice_number
+    const rgDocNo = rgIssued ? rgCode : ''
+    // 已开 FR（发票/收据二合一）后不应再把本地 receipt_status 显示成「AGT RG 已开具」
+    const rgStatusLocal = frIssued
+      ? { text: langUi.docFrReplaced || '已由 FR 开具', tone: 'muted' }
+      : (rgIssued ? { text: langUi.ykj_status, tone: 'ok' } : rgLocal)
     const ncDocNo = String(item.cancel_invoice_number || '').trim()
     const source = this.data.source
     const isReturn = !!this.data.is_return
     const canIssueFt = this.canIssueAgtFtByItem(item) && !frIssued
     const canPrintFt = isReturn && !frIssued && !canIssueFt
-      && Number(item.invoice_status) === 2 && !!ftDocNo && !item.cancel_invoice_number
+      && invoiceStatusNum === 2 && !!invoiceDocNoFinal && !item.cancel_invoice_number
     const canPrintFtSearch = isReturn && source === 'search-person'
-    const canPrintRg = isReturn && source === 'business-hall'
+    const canPrintRg = isReturn && source === 'business-hall' && !frIssued
 
     const rows = [
       {
-        key: 'FT',
-        title: langUi.docFtLabel || 'FT',
-        local: frIssued ? { text: langUi.docFrReplaced || '已由 FR 覆盖', tone: 'muted' } : ftLocal,
-        docNo: ftDocNo,
-        agtHint: hints.FT,
-        canQuery: !frIssued && Number(item.invoice_status) !== 1 && !item.cancel_invoice_number,
+        key: invoiceDocType || 'FT',
+        title: invoiceTitle,
+        local: invoiceLocal,
+        docNo: invoiceDocNoFinal,
+        agtHint: invoiceHint,
+        canQuery: canQueryInvoice,
         actionType: canIssueFt ? 'issue' : (canPrintFt || canPrintFtSearch ? 'print' : ''),
         actionLabel: canIssueFt
           ? (langUi.docFtIssueShort || langUi.issueDocBtn)
@@ -219,27 +247,15 @@ Page({
           : !canPrintFt && !canPrintFtSearch,
       },
       {
-        key: 'FR',
-        title: langUi.docFrLabel || 'FR',
-        local: frIssued
-          ? { text: langUi.ykj_status, tone: 'ok' }
-          : { text: langUi.docFrNa || langUi.wkj_status, tone: 'warn' },
-        docNo: frDocNo,
-        agtHint: hints.FR,
-        canQuery: frIssued,
-        actionType: '',
-        actionLabel: '',
-        actionDisabled: true,
-      },
-      {
         key: 'RG',
         title: langUi.docRgLabel || 'RG',
-        local: rgIssued
-          ? { text: langUi.ykj_status, tone: 'ok' }
-          : rgLocal,
+        local: rgStatusLocal,
         docNo: rgDocNo,
-        agtHint: hints.RG,
-        canQuery: rgIssued || Number(item.receipt_status) !== 1,
+        agtHint: frIssued ? '' : hints.RG,
+        canQuery: !frIssued
+          && !item.cancel_receipt_number
+          && receiptStatusNum !== 1
+          && receiptStatusNum !== 2,
         actionType: canPrintRg ? 'print' : '',
         actionLabel: canPrintRg ? (langUi.printRgShort || langUi.printDocBtn) : '',
         actionDisabled: !canPrintRg,
@@ -280,7 +296,7 @@ Page({
         this.printWaterInfo()
         return
       }
-      if (doc === 'FT') {
+      if (doc === 'FT' || doc === 'FR') {
         this.blueToothInvoice()
       }
     }
@@ -303,10 +319,13 @@ Page({
     })
   },
 
-  /** 仅未开具(1)、开具失败(5) 且未冲红时可重新提交 AGT FT */
+  /** 仅未开具(1)、开具失败(5)、未冲红、且未开 FR 时可重新提交 AGT FT */
   canIssueAgtFtByItem(item) {
     const it = item || {}
     if (it.cancel_invoice_number) {
+      return false
+    }
+    if (isFrCombinedIssued(it) || isAgtDocumentFr(it)) {
       return false
     }
     const s = Number(it.invoice_status)
@@ -559,21 +578,51 @@ Page({
     this.refreshAgtDocStatusPanel()
   },
 
-  /** 按票种查 AGT 状态（FT / FR / RG / NC） */
+  /** 按票种查 AGT 状态；FT/FR 优先按编号前两位字母判断；RG 勿复用发票号 */
   queryAgtStatus(e) {
-    const docType = String(
+    const uiDocType = String(
       (e && e.currentTarget && (e.currentTarget.dataset.docType || e.currentTarget.dataset.kind))
       || 'FT'
     ).toUpperCase()
-    const kindLegacy = docType === 'RG' || docType === 'RECEIPT' ? 'RG' : docType
     const that = this
     const lang = that.data.lang
     const oiLang = getApp().globalData.lang.otherInvoices || {}
     const item = that.data.item || {}
-  if (kindLegacy === 'RG' && (item.cancel_receipt_number || Number(item.receipt_status) === 1)) {
+    const invoiceCode = String(
+      item.invoice_code || item.bill_invoice_code || item.agt_document_no
+      || item.bill_fr_code || item.fr_code || ''
+    ).trim()
+    const invoiceFromNo = detectAgtDocTypeFromNumber(invoiceCode)
+    // 收据查询只用 RG 编号；发票号是 FT/FR 时不能带去查 RG，否则会串票种
+    const rgCode = (invoiceFromNo === 'RG')
+      ? invoiceCode
+      : String(item.agt_rg_no || item.receipt_code || item.bill_rg_code || '').trim()
+    const rgFromNo = detectAgtDocTypeFromNumber(rgCode)
+    let kindLegacy
+    let queryDoc
+    let queryDocNo = ''
+    if (uiDocType === 'NC') {
+      kindLegacy = 'NC'
+      queryDoc = 'NC'
+      queryDocNo = String(item.cancel_invoice_number || '').trim()
+    } else if (uiDocType === 'RG' || uiDocType === 'RECEIPT') {
+      kindLegacy = 'RG'
+      queryDoc = 'RG'
+      queryDocNo = rgFromNo === 'RG' ? rgCode : ''
+    } else {
+      // 发票类型行（FT/FR 合并）：编号前两位优先
+      queryDoc = invoiceFromNo || uiDocType || 'FT'
+      if (queryDoc !== 'FT' && queryDoc !== 'FR' && queryDoc !== 'FA') {
+        queryDoc = 'FT'
+      }
+      kindLegacy = queryDoc
+      queryDocNo = invoiceCode
+    }
+    if (kindLegacy === 'RG' && (item.cancel_receipt_number || Number(item.receipt_status) === 1)) {
       return
     }
-    if (kindLegacy === 'FT' && (item.cancel_invoice_number || Number(item.invoice_status) === 1)) {
+    if ((kindLegacy === 'FT' || kindLegacy === 'FR')
+      && (item.cancel_invoice_number || Number(item.invoice_status) === 1)) {
       return
     }
     const payLogId = item.id || (that.data.from && that.data.from.id)
@@ -594,7 +643,6 @@ Page({
       NC: 'agt_nc_status_text',
     }
     const agtTextKey = hintKeyMap[kindLegacy] || 'agt_status_text'
-    const queryDoc = kindLegacy === 'NC' ? 'NC' : kindLegacy
     that.setData({ querying_agt: true })
     wx.showLoading({
       title: lang.agtQueryLoading || lang.agtPendingStatus || '查询状态中...',
@@ -604,20 +652,33 @@ Page({
       user_pay_log_id: payLogId,
       item,
       defaultType: queryDoc,
-      document_type: queryDoc,
       ncQuery: queryDoc === 'NC',
     }
-    if (queryDoc !== 'NC') {
+    if (queryDocNo) {
+      obterParams.document_no = queryDocNo
+    }
+    // NC 必须显式；其余交给 resolveAgtObterDocumentType（编号前两位优先）
+    if (queryDoc === 'NC') {
+      obterParams.document_type = 'NC'
+    } else {
       obterParams.source_type = 'user_pay_log'
+      if (!detectAgtDocTypeFromNumber(queryDocNo)) {
+        obterParams.document_type = queryDoc
+      }
     }
     obterAgtEstado(obterParams).then((res) => {
       wx.hideLoading()
       that.setData({ querying_agt: false })
       const data = getAgtInvoiceData(res)
       const documentNo = mergeAgtDocumentNo(null, res)
-      let patch = that.mergeAgtQueryPatch({}, kindLegacy, res)
+      // 合并时以返回票号前缀为准，避免把 FR 成功写进收据
+      const mergeKind = kindLegacy === 'NC'
+        ? 'NC'
+        : (detectAgtDocTypeFromNumber(documentNo) || kindLegacy)
+      const textKey = hintKeyMap[mergeKind] || agtTextKey
+      let patch = that.mergeAgtQueryPatch({}, mergeKind, res)
       if (data.rate_limited === true) {
-        patch[agtTextKey] = lang.agtPendingStatus
+        patch[textKey] = lang.agtPendingStatus
         that.finalizeAgtQueryUi(patch)
         wx.showToast({
           title: oiLang.agtRateLimit || lang.agtPendingStatus,
@@ -627,7 +688,7 @@ Page({
         return
       }
       if (isAgtValidationPassed(res)) {
-        patch[agtTextKey] = lang.agtValid
+        patch[textKey] = lang.agtValid
         that.finalizeAgtQueryUi(patch)
         wx.showToast({
           title: documentNo
@@ -636,13 +697,13 @@ Page({
           icon: 'none',
           duration: 3000,
         })
-        if (kindLegacy === 'NC') {
+        if (mergeKind === 'NC') {
           that.promptLocalDeleteAfterNcConfirmed(documentNo)
         }
         return
       }
       if (isAgtValidationPending(res)) {
-        patch[agtTextKey] = lang.agtPendingStatus
+        patch[textKey] = lang.agtPendingStatus
         that.finalizeAgtQueryUi(patch)
         const pendingDocNo = documentNo || that.data.invoice_code || ''
         wx.showToast({
@@ -654,8 +715,8 @@ Page({
         })
         return
       }
-      patch[agtTextKey] = lang.agtInvalid
-      patch = that.mergeAgtQueryPatch(patch, kindLegacy, res)
+      patch[textKey] = lang.agtInvalid
+      patch = that.mergeAgtQueryPatch(patch, mergeKind, res)
       that.finalizeAgtQueryUi(patch)
       wx.showToast({
         title: oiLang.agtFailTitle || lang.agtInvalid,

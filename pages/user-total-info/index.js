@@ -2,7 +2,24 @@
 const app = getApp()
 console.log(new Date().getDay())
 let lang = app.globalData.lang
-const {wxAsyncApi,fmoney,parseMoneyNumber,judgmentData,handleTimeValue,isAgtValidationPassed,isAgtValidationPending,getAgtValidationErrors,mergeAgtDocumentNo,extractAgtRequestId,isAgtFtSkipped,resolvePrintOrderNo,shouldDirectPrintAgtAfterIssue} = require('./../../utils/util')
+const {
+  wxAsyncApi,
+  fmoney,
+  parseMoneyNumber,
+  judgmentData,
+  handleTimeValue,
+  isAgtValidationPassed,
+  isAgtValidationPending,
+  getAgtValidationErrors,
+  getAgtDocStatuses,
+  mergeAgtDocumentNo,
+  extractAgtRequestId,
+  isAgtFtSkipped,
+  resolvePrintOrderNo,
+  shouldDirectPrintAgtAfterIssue,
+  isAgtIssueDocumentReadyForPrint,
+  detectAgtDocTypeFromNumber,
+} = require('./../../utils/util')
 const blueToolth = require('./../../utils/bluetoolth')
 //只需要引用encoding.js,注意路径
 var encoding = require("./../../utils/encoding.js")
@@ -31,7 +48,8 @@ import {
   handleBusinessHallBillReceipt
 } from './../../apis/business-hall'
 import {
-  issueAgtInvoiceThenQueryEstado
+  issueAgtInvoiceThenQueryEstado,
+  pollObterAgtEstadoUntilDone,
 } from './../../apis/admin'
 Page({
 
@@ -431,7 +449,6 @@ Factura Automatica`,
   extractAgtDocumentNo(agtData) {
     return this.parseAgtInvoiceResult(agtData).document_no
   },
-  // 必须以 AGT 校验通过（validation_status/documentStatus = V）才算开票成功并打印
   isAgtIssueSuccess(res) {
     return isAgtValidationPassed(res)
   },
@@ -455,7 +472,6 @@ Factura Automatica`,
     }).then((customerTaxId) => {
       const params = {
         document_type: documentType || 'FT',
-        // 状态查询改由前端 tr_obter_agt_estado（测试：60s 轮询至 V/I）
         poll: 0,
         poll_times: 0,
         poll_interval: 3,
@@ -470,10 +486,13 @@ Factura Automatica`,
       return params
     })
   },
+  /** 对齐抄表：有 request_id/票号先 obter，再必要时开票；pending/失败可「仍打印」 */
   issueAgtInvoiceThenPrint(payLogId) {
     const that = this
     const otherInvoices = that.data.otherInvoices || lang.otherInvoices
+    const dialog = (getApp().globalData.lang || {}).dialog || {}
     const sourceId = payLogId || that.data.pay_log_id || (that.data.user_PayFees_info && that.data.user_PayFees_info.id)
+    const documentType = String(that.data.payDocType || 'FT').toUpperCase()
     if (!sourceId) {
       wx.showToast({
         title: otherInvoices.noDemandNoteId,
@@ -482,27 +501,53 @@ Factura Automatica`,
       that.getUserBluetoolthInfoData()
       return
     }
-    wx.showLoading({
-      title: otherInvoices.agtLoading,
-      mask: true
-    })
-    // 开票 → 查状态；V 直接打印；pending 且已有发票号可「仍打印」
-    that.buildAgtInvoiceParams(that.data.payDocType, sourceId, {
-      company_name: that.data.wm_name
-    }).then((params) => issueAgtInvoiceThenQueryEstado(params)).then(({ issueRes, finalRes, request_id }) => {
-      wx.hideLoading()
-      const documentNo = mergeAgtDocumentNo(issueRes, finalRes)
-      const requestId = request_id || extractAgtRequestId(finalRes) || extractAgtRequestId(issueRes)
-      const saveDocAndPrint = () => {
-        if (documentNo) {
-          that.setData({
-            invoice_code: documentNo,
-            agt_document_no: documentNo,
-            agt_request_id: requestId || ''
-          })
-        }
-        that.getUserBluetoolthInfoData()
+
+    const saveMeta = (documentNo, requestId) => {
+      const patch = {}
+      if (documentNo) {
+        patch.invoice_code = documentNo
+        patch.agt_document_no = documentNo
       }
+      if (requestId) {
+        patch.agt_request_id = requestId
+      }
+      if (Object.keys(patch).length) {
+        that.setData(patch)
+      }
+    }
+
+    const doPrint = (documentNo, requestId) => {
+      saveMeta(documentNo, requestId)
+      that.getUserBluetoolthInfoData()
+    }
+
+    const promptPrintAnyway = (title, documentNo, requestId) => {
+      wx.showModal({
+        title: title || otherInvoices.agtFailTitle || otherInvoices.agtIssueFail,
+        content: `${otherInvoices.agtPendingPrintConfirm || otherInvoices.agtFailPrintAnyway || ''}\n${otherInvoices.agtInvoiceNo}: ${documentNo}`.slice(0, 500),
+        showCancel: true,
+        confirmText: otherInvoices.printAnywayBtn || otherInvoices.printAnyway,
+        cancelText: dialog.cancelText || 'Cancel',
+        success: (r) => {
+          if (r.confirm) {
+            doPrint(documentNo, requestId)
+          }
+        },
+      })
+    }
+
+    const handleAgtOutcome = ({ issueRes, finalRes, request_id }) => {
+      const documentNo = mergeAgtDocumentNo(issueRes, finalRes)
+        || that.data.agt_document_no
+        || that.data.invoice_code
+        || ''
+      const requestId = request_id
+        || extractAgtRequestId(finalRes)
+        || extractAgtRequestId(issueRes)
+        || that.data.agt_request_id
+        || ''
+      saveMeta(documentNo, requestId)
+
       if (documentNo && shouldDirectPrintAgtAfterIssue(issueRes, finalRes)) {
         wx.showToast({
           title: that.isAgtIssueSuccess(finalRes)
@@ -510,11 +555,21 @@ Factura Automatica`,
             : `${otherInvoices.agtInvoiceNo}: ${documentNo}`,
           icon: 'none',
         })
-        saveDocAndPrint()
+        doPrint(documentNo, requestId)
         return
       }
+
       const res = finalRes || issueRes
       const agtHints = { documentNo, requestId }
+      if (isAgtValidationPending(res, agtHints) && documentNo && !isAgtIssueDocumentReadyForPrint(issueRes)) {
+        promptPrintAnyway(otherInvoices.agtPending, documentNo, requestId)
+        return
+      }
+      if (documentNo && !isAgtIssueDocumentReadyForPrint(issueRes)) {
+        promptPrintAnyway(otherInvoices.agtFailTitle || otherInvoices.agtIssueFail, documentNo, requestId)
+        return
+      }
+
       let title = otherInvoices.agtIssueFail
       if (isAgtValidationPending(res, agtHints)) {
         const errors = getAgtValidationErrors(res)
@@ -533,15 +588,84 @@ Factura Automatica`,
       wx.showToast({
         title,
         icon: 'none',
-        duration: 3000
+        duration: 3000,
       })
-    }).catch(() => {
-      wx.hideLoading()
-      wx.showToast({
-        title: otherInvoices.agtIssueFail,
-        icon: 'none'
+    }
+
+    const startNewIssue = () => {
+      that.buildAgtInvoiceParams(documentType, sourceId, {
+        company_name: that.data.wm_name,
+      }).then((params) => issueAgtInvoiceThenQueryEstado(params)).then(({ issueRes, finalRes, request_id }) => {
+        wx.hideLoading()
+        handleAgtOutcome({ issueRes, finalRes, request_id })
+      }).catch((err) => {
+        wx.hideLoading()
+        const req = extractAgtRequestId(err) || that.data.agt_request_id
+        const doc = mergeAgtDocumentNo(err, null) || that.data.agt_document_no
+        if (req || doc) {
+          saveMeta(doc, req)
+        }
+        if (doc) {
+          promptPrintAnyway(otherInvoices.agtFailTitle || otherInvoices.agtIssueFail, doc, req)
+          return
+        }
+        wx.showToast({
+          title: (err && err.desc) || otherInvoices.agtIssueFail,
+          icon: 'none',
+        })
       })
+    }
+
+    wx.showLoading({
+      title: otherInvoices.agtLoading,
+      mask: true,
     })
+
+    const resumeDocNo = String(that.data.agt_document_no || that.data.invoice_code || '').trim()
+    const resumeReq = String(that.data.agt_request_id || '').trim()
+    if (resumeReq || resumeDocNo) {
+      const queryParams = {
+        defaultType: detectAgtDocTypeFromNumber(resumeDocNo) || documentType,
+        source_type: 'user_pay_log',
+        user_pay_log_id: sourceId,
+      }
+      if (resumeDocNo) {
+        queryParams.document_no = resumeDocNo
+      } else {
+        queryParams.document_type = documentType
+      }
+      if (resumeReq) {
+        queryParams.request_id = resumeReq
+      }
+      pollObterAgtEstadoUntilDone(queryParams).then((queryPack) => {
+        if (!queryPack) {
+          startNewIssue()
+          return
+        }
+        const { finalRes, request_id, issueRes } = queryPack
+        if (isAgtValidationPassed(finalRes)) {
+          wx.hideLoading()
+          handleAgtOutcome({ issueRes, finalRes, request_id })
+          return
+        }
+        const { validationStatus, docStatus } = getAgtDocStatuses(finalRes)
+        if (validationStatus === 'I' || docStatus === 'I') {
+          startNewIssue()
+          return
+        }
+        if (isAgtValidationPending(finalRes)) {
+          wx.hideLoading()
+          handleAgtOutcome({ issueRes, finalRes, request_id })
+          return
+        }
+        startNewIssue()
+      }).catch(() => {
+        startNewIssue()
+      })
+      return
+    }
+
+    startNewIssue()
   },
   // 校验缴费表单（实缴金额 / 支付方式 / 支票号）
   validatePayForm() {

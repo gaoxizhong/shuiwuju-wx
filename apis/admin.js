@@ -233,9 +233,46 @@ function pickAgtRequestId(res) {
   )
 }
 
-/** 开票后查状态：最多 3 次，间隔 30s；仍 pending（如 E92）则返回，由页面决定「仍打印」 */
-const AGT_OBTER_INTERVAL_SEC = 30
-const AGT_OBTER_MAX_TIMES = 3
+/** 开票后/续查状态：最多 3 次，间隔 30s；仍 pending（如 E92）则返回，由页面决定「仍打印」 */
+export const AGT_OBTER_INTERVAL_SEC = 30
+export const AGT_OBTER_MAX_TIMES = 3
+
+/**
+ * 统一 obter 轮询（有票号时按编号前两位判类型）
+ * @param {Object} queryParams 同 obterAgtEstado
+ * @param {Object} [options]
+ * @param {number} [options.maxTimes]
+ * @param {number} [options.intervalSec]
+ * @returns {Promise<{finalRes:any, request_id:string, issueRes:null}>}
+ */
+export const pollObterAgtEstadoUntilDone = (queryParams, options) => {
+  const util = require('../utils/util')
+  const opts = options || {}
+  const maxTimes = opts.maxTimes != null ? Number(opts.maxTimes) : AGT_OBTER_MAX_TIMES
+  const intervalMs = (opts.intervalSec != null
+    ? Number(opts.intervalSec)
+    : AGT_OBTER_INTERVAL_SEC) * 1000
+  const qp = Object.assign({}, queryParams || {})
+  let pollCount = 0
+  const run = () => {
+    return obterAgtEstado(qp).then((estadoRes) => {
+      pollCount += 1
+      const requestId = util.extractAgtRequestId(estadoRes) || qp.request_id || ''
+      if (util.isAgtValidationPassed(estadoRes)) {
+        return { finalRes: estadoRes, request_id: requestId, issueRes: null }
+      }
+      const { validationStatus, docStatus } = util.getAgtDocStatuses(estadoRes)
+      if (validationStatus === 'I' || docStatus === 'I') {
+        return { finalRes: estadoRes, request_id: requestId, issueRes: null }
+      }
+      if (util.isAgtValidationPending(estadoRes) || pollCount >= maxTimes) {
+        return { finalRes: estadoRes, request_id: requestId, issueRes: null }
+      }
+      return delayMs(intervalMs).then(run)
+    })
+  }
+  return run()
+}
 
 /**
  * 开票成功后用 request_id 调用 tr_obter_agt_estado 查询校验结果
@@ -293,12 +330,20 @@ export const issueAgtInvoiceThenQueryEstado = (issueData, options) => {
     }
 
     const queryDocType = String(issuePayload.document_type || 'FT').toUpperCase()
+    const issueDocNo = util.mergeAgtDocumentNo(issueRes, null)
     let pollCount = 0
     const runQuery = () => {
-      return obterAgtEstado({
+      // 有票号时按编号前两位判断类型；否则回退开票时的 document_type
+      const obterBody = {
         request_id: requestId,
-        document_type: queryDocType,
-      }).then((estadoRes) => {
+        defaultType: queryDocType,
+      }
+      if (issueDocNo) {
+        obterBody.document_no = issueDocNo
+      } else {
+        obterBody.document_type = queryDocType
+      }
+      return obterAgtEstado(obterBody).then((estadoRes) => {
         pollCount += 1
         if (util.isAgtValidationPassed(estadoRes)) {
           return {

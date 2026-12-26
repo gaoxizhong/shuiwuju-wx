@@ -9,7 +9,10 @@ const {
   isAgtValidationPassed,
   isAgtValidationPending,
   shouldDirectPrintAgtAfterIssue,
+  isAgtIssueDocumentReadyForPrint,
   getAgtValidationErrors,
+  getAgtDocStatuses,
+  detectAgtDocTypeFromNumber,
 } = require('../../../utils/util')
 const {
   arrEncoderCopy,
@@ -30,6 +33,7 @@ const {
 } = require('../../../apis/water')
 import {
   issueAgtInvoiceThenQueryEstado,
+  pollObterAgtEstadoUntilDone,
 } from '../../../apis/admin'
 import {
   getBusinessHallList,
@@ -227,9 +231,11 @@ Factura Automatica`,
     })
   },
 
+  /** 对齐抄表：有 request_id/票号先 obter，再必要时开 FA；pending/失败可「仍打印」 */
   issueAgtFaThenPrint(payLogId) {
     const that = this
     const oi = that.data.otherInvoices || lang.otherInvoices
+    const dialog = (app.globalData.lang || {}).dialog || {}
     if (!payLogId) {
       that.setData({ faSubmitting: false })
       wx.showToast({
@@ -238,25 +244,49 @@ Factura Automatica`,
       })
       return
     }
-    wx.showLoading({
-      title: oi.agtLoading,
-      mask: true,
-    })
-    that.buildAgtFaParams(payLogId)
-      .then((params) => issueAgtInvoiceThenQueryEstado(params))
-      .then(({ issueRes, finalRes, request_id }) => {
-      wx.hideLoading()
+
+    const saveMeta = (documentNo, requestId) => {
+      const patch = {}
+      if (documentNo) patch.agt_document_no = documentNo
+      if (requestId) patch.agt_request_id = requestId
+      if (Object.keys(patch).length) that.setData(patch)
+    }
+
+    const goPrint = (documentNo, requestId) => {
+      saveMeta(documentNo, requestId)
+      runAfterBluetoothGate(that, 'adiantamento_fa_print', () => {
+        that.getUserBluetoolthInfoData(that.verifyBlueToothPrint)
+      })
+    }
+
+    const promptPrintAnyway = (title, documentNo, requestId) => {
+      that.setData({ faSubmitting: false })
+      wx.showModal({
+        title: title || oi.agtFailTitle || oi.agtIssueFail,
+        content: `${oi.agtPendingPrintConfirm || oi.agtFailPrintAnyway || ''}\n${oi.agtInvoiceNo}: ${documentNo}`.slice(0, 500),
+        showCancel: true,
+        confirmText: oi.printAnywayBtn || oi.printAnyway,
+        cancelText: dialog.cancelText || 'Cancel',
+        success: (r) => {
+          if (r.confirm) {
+            that.setData({ faSubmitting: true })
+            goPrint(documentNo, requestId)
+          }
+        },
+      })
+    }
+
+    const handleAgtOutcome = ({ issueRes, finalRes, request_id }) => {
       const documentNo = mergeAgtDocumentNo(issueRes, finalRes)
-      const requestId = request_id || extractAgtRequestId(finalRes) || extractAgtRequestId(issueRes)
-      const goPrint = () => {
-        that.setData({
-          agt_document_no: documentNo,
-          agt_request_id: requestId,
-        })
-        runAfterBluetoothGate(that, 'adiantamento_fa_print', () => {
-          that.getUserBluetoolthInfoData(that.verifyBlueToothPrint)
-        })
-      }
+        || that.data.agt_document_no
+        || ''
+      const requestId = request_id
+        || extractAgtRequestId(finalRes)
+        || extractAgtRequestId(issueRes)
+        || that.data.agt_request_id
+        || ''
+      saveMeta(documentNo, requestId)
+
       if (documentNo && shouldDirectPrintAgtAfterIssue(issueRes, finalRes)) {
         wx.showToast({
           title: isAgtValidationPassed(finalRes)
@@ -264,26 +294,110 @@ Factura Automatica`,
             : `${oi.agtInvoiceNo}: ${documentNo}`,
           icon: 'none',
         })
-        goPrint()
+        goPrint(documentNo, requestId)
         return
       }
+
       const res = finalRes || issueRes
+      const agtHints = { documentNo, requestId }
+      if (isAgtValidationPending(res, agtHints) && documentNo && !isAgtIssueDocumentReadyForPrint(issueRes)) {
+        promptPrintAnyway(oi.agtPending, documentNo, requestId)
+        return
+      }
+      if (documentNo && !isAgtIssueDocumentReadyForPrint(issueRes)) {
+        promptPrintAnyway(oi.agtFailTitle || oi.agtIssueFail, documentNo, requestId)
+        return
+      }
+
       that.setData({ faSubmitting: false })
       const errors = getAgtValidationErrors(res)
+      let title = errors.length ? errors.slice(0, 2).join('；').slice(0, 80) : oi.agtIssueFail
+      if (isAgtValidationPending(res, agtHints) && !errors.length) {
+        title = oi.agtPending || oi.agtIssueFail
+      }
       wx.showToast({
-        title: errors.length ? errors.slice(0, 2).join('；').slice(0, 80) : oi.agtIssueFail,
+        title,
         icon: 'none',
         duration: 3000,
       })
-    }).catch((err) => {
-      wx.hideLoading()
-      that.setData({ faSubmitting: false })
-      wx.showToast({
-        title: (err && err.desc) || oi.agtIssueFail,
-        icon: 'none',
-        duration: 3000,
-      })
+    }
+
+    const startNewIssue = () => {
+      that.buildAgtFaParams(payLogId)
+        .then((params) => issueAgtInvoiceThenQueryEstado(params))
+        .then(({ issueRes, finalRes, request_id }) => {
+          wx.hideLoading()
+          handleAgtOutcome({ issueRes, finalRes, request_id })
+        }).catch((err) => {
+          wx.hideLoading()
+          const req = extractAgtRequestId(err) || that.data.agt_request_id
+          const doc = mergeAgtDocumentNo(err, null) || that.data.agt_document_no
+          if (req || doc) {
+            saveMeta(doc, req)
+          }
+          if (doc) {
+            promptPrintAnyway(oi.agtFailTitle || oi.agtIssueFail, doc, req)
+            return
+          }
+          that.setData({ faSubmitting: false })
+          wx.showToast({
+            title: (err && err.desc) || oi.agtIssueFail,
+            icon: 'none',
+            duration: 3000,
+          })
+        })
+    }
+
+    wx.showLoading({
+      title: oi.agtLoading,
+      mask: true,
     })
+
+    const resumeDocNo = String(that.data.agt_document_no || '').trim()
+    const resumeReq = String(that.data.agt_request_id || '').trim()
+    if (resumeReq || resumeDocNo) {
+      const queryParams = {
+        defaultType: detectAgtDocTypeFromNumber(resumeDocNo) || 'FA',
+        source_type: 'user_pay_log',
+        user_pay_log_id: payLogId,
+      }
+      if (resumeDocNo) {
+        queryParams.document_no = resumeDocNo
+      } else {
+        queryParams.document_type = 'FA'
+      }
+      if (resumeReq) {
+        queryParams.request_id = resumeReq
+      }
+      pollObterAgtEstadoUntilDone(queryParams).then((queryPack) => {
+        if (!queryPack) {
+          startNewIssue()
+          return
+        }
+        const { finalRes, request_id, issueRes } = queryPack
+        if (isAgtValidationPassed(finalRes)) {
+          wx.hideLoading()
+          handleAgtOutcome({ issueRes, finalRes, request_id })
+          return
+        }
+        const { validationStatus, docStatus } = getAgtDocStatuses(finalRes)
+        if (validationStatus === 'I' || docStatus === 'I') {
+          startNewIssue()
+          return
+        }
+        if (isAgtValidationPending(finalRes)) {
+          wx.hideLoading()
+          handleAgtOutcome({ issueRes, finalRes, request_id })
+          return
+        }
+        startNewIssue()
+      }).catch(() => {
+        startNewIssue()
+      })
+      return
+    }
+
+    startNewIssue()
   },
 
   getUserBluetoolthInfoData(f) {

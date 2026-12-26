@@ -43,15 +43,8 @@ import {
 } from './../../apis/business-hall'
 import {
   issueAgtInvoiceThenQueryEstado,
-  obterAgtEstado,
+  pollObterAgtEstadoUntilDone,
 } from './../../apis/admin'
-
-const AGT_OBTER_RETRY_INTERVAL_MS = 30000
-const AGT_OBTER_RETRY_MAX = 3
-
-function delayMs(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms))
-}
 
 const GBK = require('./../../utils/gbk.min')
 //只需要引用encoding.js,注意路径
@@ -429,33 +422,26 @@ Page({
   },
 
   pollObterForAgtIssue(queryParams) {
-    const documentType = String((queryParams && queryParams.document_type) || 'FT').toUpperCase()
-    let pollCount = 0
-    const run = () => {
-      return obterAgtEstado(Object.assign({
-        poll: 0,
-        poll_times: 0,
-        poll_interval: 0,
-        document_type: documentType,
-      }, queryParams || {})).then((estadoRes) => {
-        pollCount += 1
-        const requestId = extractAgtRequestId(estadoRes)
-          || (queryParams && queryParams.request_id)
-          || this.data.agt_request_id
-        if (isAgtValidationPassed(estadoRes)) {
-          return { finalRes: estadoRes, request_id: requestId, issueRes: null }
-        }
-        const { validationStatus, docStatus } = getAgtDocStatuses(estadoRes)
-        if (validationStatus === 'I' || docStatus === 'I') {
-          return { finalRes: estadoRes, request_id: requestId, issueRes: null }
-        }
-        if (isAgtValidationPending(estadoRes) || pollCount >= AGT_OBTER_RETRY_MAX) {
-          return { finalRes: estadoRes, request_id: requestId, issueRes: null }
-        }
-        return delayMs(AGT_OBTER_RETRY_INTERVAL_MS).then(run)
-      })
+    const qp = Object.assign({}, queryParams || {})
+    const docNo = String(
+      qp.document_no
+      || this.data.agt_document_no
+      || (this.data.form && (this.data.form.agt_document_no || this.data.form.bill_invoice_code || this.data.form.invoice_code))
+      || ''
+    ).trim()
+    if (docNo) {
+      qp.document_no = docNo
     }
-    return run()
+    if (!qp.defaultType && qp.document_type) {
+      qp.defaultType = String(qp.document_type).toUpperCase()
+    }
+    return pollObterAgtEstadoUntilDone(qp).then((pack) => {
+      if (!pack) return pack
+      const requestId = pack.request_id
+        || (qp && qp.request_id)
+        || this.data.agt_request_id
+      return Object.assign({}, pack, { request_id: requestId })
+    })
   },
 
   /**
@@ -597,9 +583,18 @@ Page({
     })
 
     if (that.shouldResumeAgtByQuery({ resumeByPayLog: opts.resumeByPayLog })) {
+      const resumeDocNo = String(
+        that.data.agt_document_no
+        || (that.data.form && (that.data.form.agt_document_no || that.data.form.bill_invoice_code || that.data.form.invoice_code))
+        || ''
+      ).trim()
       const queryParams = {
         document_type: documentType,
+        defaultType: documentType,
         source_type: 'user_pay_log',
+      }
+      if (resumeDocNo) {
+        queryParams.document_no = resumeDocNo
       }
       if (that.data.agt_request_id) {
         queryParams.request_id = that.data.agt_request_id
