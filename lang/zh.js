@@ -699,10 +699,17 @@ const zh_lang = {
         url: '/pages/maintenance/equipment/index',
       },
       {
+        auth: 'GC',
+        key: '/img/index/icon-search1.png',
+        title: '缴费记录',
+        color: '#6cbcfc',
+        url: '/pages/financial-manager/bill-payment/index'
+      },
+      {
         auth: 'L',
         key: '/img/index/icon-today-summary1.png',
-        title: '收费记录',
-        tabberName: '收费记录',
+        title: '收费统计',
+        tabberName: '收费统计',
         color: '#58cab4',
         url: '/pages/query-water/today-summary/index'
       },
@@ -712,13 +719,6 @@ const zh_lang = {
         title: '对账',
         color: '#6cbcfc',
         url: '/pages/financial-manager/search-account/index'
-      },
-      {
-        auth: 'GC',
-        key: '/img/index/icon-search1.png',
-        title: '缴费记录',
-        color: '#6cbcfc',
-        url: '/pages/financial-manager/bill-payment/index'
       },
       {
         auth: 'L',

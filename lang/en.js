@@ -702,10 +702,17 @@ const en_lang = {
         url: '/pages/maintenance/equipment/index',
       },
       {
+        auth: 'GC',
+        key: '/img/index/icon-search1.png',
+        title: 'Registo de pagamentos',
+        color: '#6cbcfc',
+        url: '/pages/financial-manager/bill-payment/index'
+      },
+      {
         auth: 'L',
         key: '/img/index/icon-today-summary1.png',
-        title: 'Registo de cobrança',
-        tabberName: 'Registo de cobrança',
+        title: 'Estatística de cobrança',
+        tabberName: 'Estatística de cobrança',
         color: '#58cab4',
         url: '/pages/query-water/today-summary/index'
       },
@@ -716,13 +723,6 @@ const en_lang = {
         tabberName: 'Verificação financeira',
         color: '#6cbcfc',
         url: '/pages/financial-manager/search-account/index'
-      },
-      {
-        auth: 'GC',
-        key: '/img/index/icon-search1.png',
-        title: 'Registo de pagamentos',
-        color: '#6cbcfc',
-        url: '/pages/financial-manager/bill-payment/index'
       },
       {
         auth: 'L',
