@@ -28,6 +28,7 @@ const {
   isAgtFtSkipped,
   shouldDirectPrintAgtAfterIssue,
   isAgtIssueDocumentReadyForPrint,
+  detectAgtDocTypeFromNumber,
 } = require('./../../utils/util')
 const {
   new_payWater,
@@ -583,11 +584,13 @@ Page({
     })
 
     if (that.shouldResumeAgtByQuery({ resumeByPayLog: opts.resumeByPayLog })) {
-      const resumeDocNo = String(
+      // 仅 AGT 票号前缀可作 document_no；本地流水号勿带去 obter
+      const rawDoc = String(
         that.data.agt_document_no
         || (that.data.form && (that.data.form.agt_document_no || that.data.form.bill_invoice_code || that.data.form.invoice_code))
         || ''
       ).trim()
+      const resumeDocNo = detectAgtDocTypeFromNumber(rawDoc) ? rawDoc : ''
       const queryParams = {
         document_type: documentType,
         defaultType: documentType,

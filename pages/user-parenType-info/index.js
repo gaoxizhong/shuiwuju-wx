@@ -611,11 +611,13 @@ Page({
     })
 
     if (that.shouldResumeAgtByQuery({ resumeByDemandNote: true })) {
-      const resumeDocNo = String(
+      // 仅 AGT 票号前缀可作 document_no；本地流水号勿带去 obter
+      const rawDoc = String(
         that.data.agt_document_no
         || (itemInfo.agt_document_no || itemInfo.invoice_code || itemInfo.bill_invoice_code)
         || ''
       ).trim()
+      const resumeDocNo = detectAgtDocTypeFromNumber(rawDoc) ? rawDoc : ''
       const queryParams = {
         document_type: documentType,
         defaultType: documentType,

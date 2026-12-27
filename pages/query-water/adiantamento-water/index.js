@@ -353,7 +353,8 @@ Factura Automatica`,
       mask: true,
     })
 
-    const resumeDocNo = String(that.data.agt_document_no || '').trim()
+    const rawDoc = String(that.data.agt_document_no || '').trim()
+    const resumeDocNo = detectAgtDocTypeFromNumber(rawDoc) ? rawDoc : ''
     const resumeReq = String(that.data.agt_request_id || '').trim()
     if (resumeReq || resumeDocNo) {
       const queryParams = {

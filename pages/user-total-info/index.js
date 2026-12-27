@@ -537,10 +537,12 @@ Factura Automatica`,
     }
 
     const handleAgtOutcome = ({ issueRes, finalRes, request_id }) => {
-      const documentNo = mergeAgtDocumentNo(issueRes, finalRes)
+      // 只用 AGT 返回票号 / 已存 agt_document_no，勿用支付接口本地 invoice_code
+      const documentNo = String(
+        mergeAgtDocumentNo(issueRes, finalRes)
         || that.data.agt_document_no
-        || that.data.invoice_code
         || ''
+      ).trim()
       const requestId = request_id
         || extractAgtRequestId(finalRes)
         || extractAgtRequestId(issueRes)
@@ -621,7 +623,10 @@ Factura Automatica`,
       mask: true,
     })
 
-    const resumeDocNo = String(that.data.agt_document_no || that.data.invoice_code || '').trim()
+    // 仅真实 AGT 票号（FT/FR/… 前缀）或 request_id 才续查 obter
+    // 支付接口返回的本地 invoice_code（如 20261227…）不是 AGT 编号，首次开票应直接 issue
+    const rawDoc = String(that.data.agt_document_no || that.data.invoice_code || '').trim()
+    const resumeDocNo = detectAgtDocTypeFromNumber(rawDoc) ? rawDoc : ''
     const resumeReq = String(that.data.agt_request_id || '').trim()
     if (resumeReq || resumeDocNo) {
       const queryParams = {
