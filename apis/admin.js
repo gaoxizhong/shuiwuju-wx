@@ -103,8 +103,8 @@ export const deletePayDemandNote = (data) => {
  *
  * @param {Object} data 请求体
  * @param {string} data.document_type  AGT 票据类型（必填）
- *   - FT  发票（抄表缴费单先开票后收款，见 user-water-info）
- *   - FR  发票/收据（其他收费收款后开票，见 user-parenType-info）
+ *   - FT  发票（催缴单不收款，直接开票，source_type=user_payment）
+ *   - FR  发票/收据（收款后开票，仍挂缴费记录）
  *   - FA  预付款发票
  *   - RG  收据
  * @param {number} [data.poll=1]           是否轮询 AGT 开票状态：1 是，0 否
@@ -115,29 +115,34 @@ export const deletePayDemandNote = (data) => {
  * @param {string} [data.company_name]     买方名称（可选）；不传时默认用水表户名
  * @param {string} [data.schema_version]   AGT schema 版本，须 2.x（如 "2.0"）；1.2 已不被 AGT 支持
  *
- * --- 抄表缴费单（user_pay_log）---
- * @param {string} data.source_type  固定为 user_pay_log
- * @param {number} data.source_id    抄表缴费单 ID（up_id / list item.id）
+ * --- 催缴单（user_payment）---
+ * @param {string} data.source_type  固定为 user_payment
+ * @param {number} [data.up_id]      单张催缴单 ID
+ * @param {number[]} [data.up_ids]   合开时多张催缴单（须同一水表）
  *
  * --- 其他收费缴费单（user_pay_demand_note）---
  * @param {string} data.source_type  固定为 user_pay_demand_note
  * @param {number} data.source_id    其他收费缴费单 ID（demand_note_id）
  *
- * @example 抄表缴费单开 FT（营业厅详情 user-water-info）
+ * --- 预交费等支付记录（user_pay_log）---
+ * @param {string} [data.source_type]  user_pay_log
+ * @param {number} [data.source_id]    缴费记录 ID
+ *
+ * @example 催缴单开 FT（不收款）
  * issueAgtInvoice({
  *   document_type: 'FT',
- *   poll: 1, poll_times: 5, poll_interval: 3,
- *   source_type: 'user_pay_log',
- *   source_id: 123,
+ *   poll: 0,
+ *   source_type: 'user_payment',
+ *   up_id: 1001,
  *   customer_tax_id: '5601022917',
  *   schema_version: '2.0',
  * })
  *
- * @example 其他收费开 FT（user-water-info / user-total-info 收款后开票）
- * issueAgtInvoice({ document_type: 'FT', poll: 1, poll_times: 5, poll_interval: 3, source_type: 'user_pay_demand_note', source_id: 456, customer_tax_id: '5601022917', schema_version: '2.0' })
+ * @example 催缴单当场付款开 FR
+ * issueAgtInvoice({ document_type: 'FR', poll: 0, source_type: 'user_payment', up_id: 1001, customer_tax_id: '5601022917' })
  *
- * @example 收款后开 FR（user-parenType-info，亦可仅传 demand_note_id）
- * issueAgtInvoice({ document_type: 'FR', poll: 1, poll_times: 5, poll_interval: 3, source_type: 'user_pay_demand_note', source_id: 456, customer_tax_id: '5601022917', schema_version: '2.0' })
+ * @example 已开 FT 后收款补开 RG
+ * issueAgtInvoice({ document_type: 'RG', poll: 0, source_type: 'user_payment', up_id: 1001 })
  *
  * @returns {Promise} 成功时 data 含 AGT 返回信息，常见字段：documentNo / document_no / invoice_no
  */
@@ -160,16 +165,18 @@ export const issueAgtInvoice = (data) => {
  * 查询 AGT 校验状态（obterEstado）
  * POST /api/wx/tr/tr_obter_agt_estado
  *
- * 主键三选一：request_id / submission_id / user_pay_log_id 或 demand_note_id
+ * 主键：request_id / submission_id / 催缴单 up_id / demand_note_id
+ * 催缴单查询传 up_id（或 source_type=user_payment）；不再用缴费记录 ID
  * document_type：原票 FT、FR、RC（RG 会映射为 RC）；查冲红传 NC；可不传（取该业务最新一条）
  * 查法由 `utils/util.js` `normalizeObterAgtEstadoParams` 统一组装，页面勿手拼冲突字段。
  *
  * @param {string} [data.request_id]
  * @param {number} [data.submission_id]     本地 agt_invoice_submission_id
- * @param {number} [data.user_pay_log_id]
+ * @param {number} [data.up_id]             催缴单 ID
+ * @param {number} [data.user_pay_log_id]   仅预交费等支付记录场景
  * @param {number} [data.demand_note_id]
  * @param {number} [data.source_id]
- * @param {string} [data.source_type]       user_pay_log | user_pay_demand_note
+ * @param {string} [data.source_type]       user_payment | user_pay_log | user_pay_demand_note
  * @param {string} [data.document_type]     FT / FR / RC / NC
  * @param {boolean} [data.ncQuery]          true → 强制 NC（冲红轮询）
  *
@@ -197,12 +204,15 @@ export const obterAgtEstado = (data) => {
  * POST /api/wx/tr/tr_issue_agt_credit_note
  *
  * @param {Object} data
- * @param {number} data.user_pay_log_id  缴费记录 ID（jc 缴费记录删除冲红）
+ * @param {number} [data.up_id]          催缴单 ID（合开时传任意一张即可冲整张票）
+ * @param {string} [data.source_type]    催缴单固定 user_payment
+ * @param {number} [data.user_pay_log_id] 仅预交费等仍挂支付记录的场景
  * @param {string} [data.reason]         冲红原因
  * @param {number} [data.poll=1]
  * @param {number} [data.poll_times=5]
  * @param {number} [data.poll_interval=3]
  *
+ * 催缴单示例：{ source_type: 'user_payment', up_id, reason, poll: 0 }
  * 其他收费单示例：source_type=user_pay_demand_note + demand_note_id
  */
 export const issueAgtCreditNote = (data) => {
@@ -212,6 +222,20 @@ export const issueAgtCreditNote = (data) => {
     method: 'POST',
     data: data || {},
     timeout: 60000,
+  })
+}
+
+/**
+ * 按催缴单反查同票缴费单
+ * POST /api/wx/tr/tr_agt_payment_invoices
+ * @param {number} data.up_id
+ */
+export const getAgtPaymentInvoices = (data) => {
+  const baseUrl = getApp().globalData.baseUrl
+  return httpRequest({
+    url: `${baseUrl}/api/wx/tr/tr_agt_payment_invoices`,
+    method: 'POST',
+    data: data || {},
   })
 }
 

@@ -44,6 +44,12 @@
           <view class="item__status" style="color: {{item.status === 1 ? 'red' : 'green'}};" wx:if="{{title_active == 1}}">
             {{item.status_text}}
           </view>
+          <view class="item__money" wx:if="{{title_active == 1 && (item.invoice_status_text || item.invoice_code)}}">
+            {{userWaterInfo.f_status}}：{{item.invoice_status_text || userWaterInfo.wkj_status}} {{item.invoice_code || ''}}
+          </view>
+          <view class="item__money" wx:if="{{title_active == 1 && item.receipt_number}}">
+            {{userWaterInfo.receiptNumberLabel || userWaterInfo.s_status}}：{{item.receipt_number}}
+          </view>
           <image src="../../../img/index/icon-copy.png" mode="widthFix" class="icon-copy" data-index="{{index}}" data-item="{{item}}" catchtap="clickDelete" wx:if="{{item.status == 1 && title_active == 1}}"/>
           <view class="btn-box">
             <van-button  size='mini' type="info" data-type='print' data-item="{{ item }}" catch:tap="blueToothPrint" wx:if="{{title_active == 2}}">

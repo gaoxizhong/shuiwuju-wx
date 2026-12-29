@@ -32,6 +32,25 @@
       <van-cell-group>
         <van-field custom-style="flex-direction: column;" title-width="100%" label="{{lang.pay_type}}" readonly model:value="{{ pay_text }}" placeholder="{{lang.pay_type}}"/>
       </van-cell-group>
+      <view class="related-bills">
+        <view class="related-bills__title" bindtap="toggleRelatedBills">
+          <text>{{lang.relatedPaymentBills || lang.jfd}}</text>
+          <text class="related-bills__toggle">{{relatedBillsExpanded ? lang.collapseText : lang.expandText}}</text>
+        </view>
+        <block wx:if="{{relatedBillsExpanded}}">
+          <view class="related-bills__head">
+            <view>{{lang.relatedBillNo}}</view>
+            <view>{{lang.history_col_amount || lang.money}}</view>
+            <view>{{lang.ftNoLabel}}</view>
+          </view>
+          <view class="related-bills__row" wx:for="{{relatedBills}}" wx:key="up_id">
+            <view>{{item.order_no || item.up_id}}</view>
+            <view>{{item.price}}</view>
+            <view>{{item.ftNo || ''}}</view>
+          </view>
+          <view class="related-bills__empty" wx:if="{{!relatedBills.length}}">{{lang.noData || '—'}}</view>
+        </block>
+      </view>
       <view class="agt-doc-panel">
         <view class="agt-doc-panel__title">{{lang.agtDocSection}}</view>
         <view class="agt-doc-row" wx:for="{{agtDocRows}}" wx:key="key">

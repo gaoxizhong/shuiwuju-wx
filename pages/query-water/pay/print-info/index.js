@@ -3,11 +3,21 @@ const app = getApp()
 let lang = app.globalData.lang
 const {
   wxAsyncApi,
+  isAgtValidationPassed,
+  isAgtValidationPending,
+  mergeAgtDocumentNo,
+  extractAgtRequestId,
+  shouldDirectPrintAgtAfterIssue,
+  detectAgtDocTypeFromNumber,
 } = require('./../../../../utils/util')
 const blueToolth = require('./../../../../utils/bluetoolth')
 const {
   arrEncoderCopy,
+  maybeAppendAgtInvoiceQr,
 } = require('./../../../../utils/print')
+const {
+  fetchAgtCustomerTaxId,
+} = require('./../../../../utils/agtCustomerTaxId')
 const {
   getStoredConnectDevice,
   runAfterBluetoothGate,
@@ -20,6 +30,10 @@ const {
 import {
   getBusinessHallList,
 } from '../../../../apis/business-hall'
+import {
+  issueAgtInvoiceThenQueryEstado,
+  pollObterAgtEstadoUntilDone,
+} from '../../../../apis/admin'
 
 Page({
 
@@ -46,6 +60,11 @@ Page({
     last_reading:'', // 本次读数
     is_Printreturn: true,
     is_Invoicereturn: true,
+    demandPrinted: false,
+    ftIssuing: false,
+    ftIssued: false,
+    agt_document_no: '',
+    agt_request_id: '',
     // 打印机纸张宽度，我用的打印几的纸张最大宽度是384，可以修改其他的
     paperWidth: 384,
     canvasWidth: 1,
@@ -137,6 +156,14 @@ Factura Automatica`,
     if (flow === 'demand_note_print') {
       this.setData({ print_type: 'printInfo' })
       this.getUserBluetoolthInfoData(this.verifyBlueToothPrint)
+      return
+    }
+    if (flow === 'ft_issue') {
+      this.doIssueFtForBill()
+      return
+    }
+    if (flow === 'ft_print') {
+      this.printFtInvoice(this.data.agt_document_no)
     }
   },
   // 新改版  获取用户待缴费金额接口 
@@ -265,6 +292,175 @@ Factura Automatica`,
     })
   },
 
+  // 打印完催缴单后：为本催缴单开具 FT（不收款，挂催缴单）
+  issueFtForBill() {
+    if (this.data.ftIssuing || !this.data.is_Printreturn) {
+      return
+    }
+    if (this.data.ftIssued && this.data.agt_document_no) {
+      this.printFtInvoice(this.data.agt_document_no)
+      return
+    }
+    const upId = this.data.form && this.data.form.up_id
+    if (!upId) {
+      wx.showToast({
+        title: (this.data.otherInvoices || lang.otherInvoices).noDemandNoteId,
+        icon: 'none',
+      })
+      return
+    }
+    runAfterBluetoothGate(this, 'ft_issue', () => {
+      this.doIssueFtForBill()
+    })
+  },
+  doIssueFtForBill() {
+    const that = this
+    const form = that.data.form || {}
+    const upId = form.up_id
+    const otherInvoices = that.data.otherInvoices || lang.otherInvoices
+    if (!upId) {
+      wx.showToast({
+        title: otherInvoices.noDemandNoteId,
+        icon: 'none',
+      })
+      return
+    }
+    that.setData({ ftIssuing: true })
+    wx.showLoading({
+      title: otherInvoices.agtLoading,
+      mask: true,
+    })
+
+    const finish = () => {
+      that.setData({ ftIssuing: false })
+    }
+    const saveMeta = (documentNo, requestId) => {
+      const patch = {}
+      if (documentNo) patch.agt_document_no = documentNo
+      if (requestId) patch.agt_request_id = requestId
+      if (Object.keys(patch).length) that.setData(patch)
+    }
+    const printFt = (documentNo, validated) => {
+      saveMeta(documentNo, that.data.agt_request_id)
+      if (validated) {
+        that.setData({ ftIssued: true })
+      }
+      finish()
+      that.printFtInvoice(documentNo)
+    }
+    const handleOutcome = (issueRes, finalRes, requestId) => {
+      const documentNo = mergeAgtDocumentNo(issueRes, finalRes) || that.data.agt_document_no
+      const req = requestId || extractAgtRequestId(finalRes) || extractAgtRequestId(issueRes) || that.data.agt_request_id
+      saveMeta(documentNo, req)
+      const res = finalRes || issueRes
+      if (documentNo && shouldDirectPrintAgtAfterIssue(issueRes, finalRes)) {
+        wx.showToast({
+          title: isAgtValidationPassed(finalRes)
+            ? otherInvoices.agtSuccessTitle
+            : (otherInvoices.agtInvoiceNo + ': ' + documentNo),
+          icon: 'none',
+        })
+        printFt(documentNo, isAgtValidationPassed(finalRes) || isAgtValidationPassed(issueRes))
+        return
+      }
+      if (documentNo && isAgtValidationPending(res)) {
+        wx.showModal({
+          title: otherInvoices.agtPending,
+          content: `${otherInvoices.agtPendingPrintConfirm}\n${otherInvoices.agtInvoiceNo}: ${documentNo}`,
+          confirmText: otherInvoices.printAnywayBtn || otherInvoices.printAnyway,
+          cancelText: (lang.dialog || {}).cancelText || 'Cancel',
+          success: (r) => {
+            if (r.confirm) {
+              printFt(documentNo, false)
+            } else {
+              finish()
+            }
+          },
+        })
+        return
+      }
+      finish()
+      wx.showToast({
+        title: (res && res.desc) || otherInvoices.agtIssueFail,
+        icon: 'none',
+      })
+    }
+    const startNewIssue = () => {
+      fetchAgtCustomerTaxId({
+        wm_no: form.wm_no,
+      }).then((customerTaxId) => issueAgtInvoiceThenQueryEstado({
+        document_type: 'FT',
+        poll: 0,
+        poll_times: 0,
+        poll_interval: 3,
+        source_type: 'user_payment',
+        up_id: upId,
+        customer_tax_id: customerTaxId,
+        company_name: form.wm_name || '',
+      })).then(({ issueRes, finalRes, request_id }) => {
+        wx.hideLoading()
+        handleOutcome(issueRes, finalRes, request_id)
+      }).catch((err) => {
+        wx.hideLoading()
+        const req = extractAgtRequestId(err) || that.data.agt_request_id
+        const doc = mergeAgtDocumentNo(err, null)
+        saveMeta(doc, req)
+        finish()
+        wx.showToast({
+          title: (err && err.desc) || otherInvoices.agtIssueFail,
+          icon: 'none',
+        })
+      })
+    }
+
+    const resumeDoc = String(that.data.agt_document_no || '').trim()
+    const resumeReq = String(that.data.agt_request_id || '').trim()
+    if (resumeReq || detectAgtDocTypeFromNumber(resumeDoc) === 'FT') {
+      const queryParams = {
+        source_type: 'user_payment',
+        up_id: upId,
+        document_type: 'FT',
+        defaultType: 'FT',
+      }
+      if (resumeReq) queryParams.request_id = resumeReq
+      if (detectAgtDocTypeFromNumber(resumeDoc) === 'FT') queryParams.document_no = resumeDoc
+      pollObterAgtEstadoUntilDone(queryParams).then((pack) => {
+        if (!pack) {
+          startNewIssue()
+          return
+        }
+        if (isAgtValidationPassed(pack.finalRes)) {
+          wx.hideLoading()
+          handleOutcome(pack.issueRes, pack.finalRes, pack.request_id)
+          return
+        }
+        if (isAgtValidationPending(pack.finalRes)) {
+          wx.hideLoading()
+          handleOutcome(pack.issueRes, pack.finalRes, pack.request_id)
+          return
+        }
+        startNewIssue()
+      }).catch(() => {
+        startNewIssue()
+      })
+      return
+    }
+    startNewIssue()
+  },
+  printFtInvoice(documentNo) {
+    const printNo = documentNo || this.data.agt_document_no
+    if (!printNo) {
+      return
+    }
+    this.setData({
+      print_type: 'ftInvoice',
+      agt_document_no: printNo,
+    })
+    runAfterBluetoothGate(this, 'ft_print', () => {
+      this.getUserBluetoolthInfoData(this.verifyBlueToothPrint)
+    })
+  },
+
   // FR：跳转收款页，收款后再打印（不在本页直接开票/打印）
   blueToothInvoice() {
     const form = this.data.form || {}
@@ -294,7 +490,8 @@ Factura Automatica`,
     const connectDeviceInfo = getStoredConnectDevice()
     const blueLang = getApp().globalData.lang
     if (!connectDeviceInfo) {
-      runAfterBluetoothGate(this, 'demand_note_print', () => {
+      const flow = this.data.print_type === 'ftInvoice' ? 'ft_print' : 'demand_note_print'
+      runAfterBluetoothGate(this, flow, () => {
         this.verifyBlueToothPrint()
       })
       return
@@ -313,7 +510,7 @@ Factura Automatica`,
     let print_type = that.data.print_type;
     let is_yujiao = that.data.is_yujiao;
     let info = [];
-    if (print_type == 'printInfo') {
+    if (print_type == 'printInfo' || print_type == 'ftInvoice') {
       if (is_yujiao == 'automatica') {
         info = [
           ...blueToolth.printCommand.clear,
@@ -381,6 +578,12 @@ Factura Automatica`,
         ]
       }
     }
+    if (print_type == 'ftInvoice') {
+      info = maybeAppendAgtInvoiceQr(info, {
+        agt_document_no: that.data.agt_document_no,
+        form: that.data.form,
+      })
+    }
     console.log('开始打印，蓝牙传信息...')
     blueToolth.writeBLECharacteristicValue({
       ...p,
@@ -392,10 +595,14 @@ Factura Automatica`,
           icon: 'none',
           duration: 3000,
         })
-        that.setData({
+        const patch = {
           is_Printreturn: true,
           is_Invoicereturn: true,
-        })
+        }
+        if (that.data.print_type === 'printInfo') {
+          patch.demandPrinted = true
+        }
+        that.setData(patch)
       },
       onFail(res) {
         console.log('打印失败...', res)
@@ -424,7 +631,7 @@ Factura Automatica`,
     const params = {
       wm_no: that.data.form.wm_no,
     }
-    if (that.data.print_type === 'printInfo') {
+    if (that.data.print_type === 'printInfo' || that.data.print_type === 'ftInvoice') {
       if (!that.data.is_Printreturn) {
         return
       }
@@ -451,7 +658,10 @@ Factura Automatica`,
       let household_num = userBluetoolthInfoData.water_meter.household_num; // 供用水表户数；
       let average_pairce = userBluetoolthInfoData.user_payment[0]?userBluetoolthInfoData.user_payment[0].price/household_num.toFixed(2) : userBluetoolthInfoData.water_meter.user_bal/household_num.toFixed(2);  // 平均户数费用
 
-      const docLine = `Nota de cobrança N°: ${userBluetoolthInfoData.user_payment[0] ? userBluetoolthInfoData.user_payment[0].order_no : ''}`
+      const localOrderNo = userBluetoolthInfoData.user_payment[0] ? userBluetoolthInfoData.user_payment[0].order_no : ''
+      const docLine = that.data.print_type === 'ftInvoice' && that.data.agt_document_no
+        ? `Factura N°: ${that.data.agt_document_no}`
+        : `Nota de cobrança N°: ${localOrderNo}`
 
       that.setData({
         printInfo_title: `EPASKS-E.P.`,

@@ -22,8 +22,8 @@
         <view class="info-item__info">{{last_time}}</view>
       </view>
       <view class="info-item">
-        <view class="info-item__label">{{fromMeterReadingFr ? lang.total_money_bill_quota : lang.total_money_1}}</view>
-        <view class="info-item__info">{{fromMeterReadingFr ? bill_quota_display : arrears_money_t}}（KZ）</view>
+        <view class="info-item__label">{{(fromMeterReadingFr || fromBillPay) ? lang.total_money_bill_quota : lang.total_money_1}}</view>
+        <view class="info-item__info">{{(fromMeterReadingFr || fromBillPay) ? bill_quota_display : arrears_money_t}}（KZ）</view>
       </view>
       <!-- 优惠 -->
       <van-cell-group wx:if="{{source != 'search-person'}}">
@@ -43,8 +43,15 @@
     </view>
   </view>
   <view class="btn">
+    <!-- 从催缴单详情「去缴费」进入：只保留 RG -->
+    <block wx:if="{{fromBillPay}}">
+      <view class="btn-item {{(is_return && !cashierBusy) ? '' : 'btn-return'}}" data-type="RG" bindtap="{{(is_return && !cashierBusy) ? 'onCashierRgSubmit' : ''}}">
+        <view>{{lang.rcBtn}}</view>
+        <view class="btn-item-sub">{{lang.rgBillSub}}</view>
+      </view>
+    </block>
     <!-- 从缴费详情「其他金额」进入：FT / FR -->
-    <block wx:if="{{fromOtherAmount}}">
+    <block wx:elif="{{fromOtherAmount}}">
       <view class="btn-item {{is_return ? '' : 'btn-return'}}" style="border-right: 1px solid #ebeef5;" data-type="FT" bindtap="{{is_return ? 'onFtFrSubmit' : ''}}">
         <view>{{lang.ftBtn}}</view>
         <view class="btn-item-sub">{{lang.submitPrintSub}}</view>
@@ -73,6 +80,37 @@
       <!-- 打印发票 -->
     </block>
   </view>
+  <van-popup show="{{ showCashierBills }}" position="bottom" round bind:close="onCloseCashierBills" custom-style="max-height: 75%;">
+    <view class="cashier-bills">
+      <view class="cashier-bills__title">{{lang.relatedPaymentBills || lang.jfd}}</view>
+      <view class="cashier-bills__head">
+        <view>{{lang.history_col_amount || lang.money}}</view>
+        <view>{{lang.ftNoLabel || 'FT'}}</view>
+        <view>{{lang.f_status}}</view>
+      </view>
+      <view class="cashier-bills__row" wx:for="{{cashierBills}}" wx:key="rowKey">
+        <view>{{item.price}}</view>
+        <view>{{item.ftNo || ''}}</view>
+        <view class="cashier-bills__status">
+          <van-icon wx:if="{{item.status === 'done'}}" name="success" color="#07c160" size="18px" />
+          <view wx:elif="{{item.status === 'loading'}}" class="cashier-bills__loading"></view>
+          <text wx:elif="{{item.status === 'fail'}}" class="cashier-bills__fail">{{lang.kjsb_status}}</text>
+          <text wx:else>{{lang.wkj_status}}</text>
+        </view>
+      </view>
+      <view class="cashier-bills__empty" wx:if="{{!cashierBills.length}}">{{lang.noData || '—'}}</view>
+      <view class="cashier-bills__hint">{{lang.cashierRgNeedAllFt}}</view>
+      <view class="cashier-bills__actions">
+        <van-button
+          type="info"
+          block
+          disabled="{{!cashierAllIssued || cashierBusy}}"
+          loading="{{cashierReceipting}}"
+          bind:click="issueCashierReceipt"
+        >{{lang.submitPrintRg || lang.rcBtn}}</van-button>
+      </view>
+    </view>
+  </van-popup>
   <!-- 缴费 -->
   <van-popup show="{{ showPay }}" position="bottom" custom-style="height: 300px;" bind:close="onClosePay">
     <van-picker id="pay" show-toolbar default-index="{{ totIndex }}" columns="{{ payStatusList }}" confirm-button-text="{{langDialog.confirmText}}" cancel-button-text="{{langDialog.cancelText}}"  bind:confirm="onConfirmPay" bind:cancel="onClosePay" />

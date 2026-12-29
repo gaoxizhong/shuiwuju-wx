@@ -72,8 +72,19 @@
       </scroll-view>
     </view>
     <view class="btn">
-      <view class="btn-item {{is_Printreturn ? '' : 'btn-return'}}" bindtap="{{is_Printreturn ? 'blueToothPrint' : ''}}">
+      <view
+        wx:if="{{!demandPrinted}}"
+        class="btn-item {{is_Printreturn ? '' : 'btn-return'}}"
+        bindtap="{{is_Printreturn ? 'blueToothPrint' : ''}}"
+      >
         {{lang.print_btn_demand}}
+      </view>
+      <view
+        wx:else
+        class="btn-item {{(is_Printreturn && !ftIssuing) ? '' : 'btn-return'}}"
+        bindtap="{{(is_Printreturn && !ftIssuing) ? 'issueFtForBill' : ''}}"
+      >
+        {{lang.print_btn_ft}}
       </view>
       <view class="btn-item {{is_Invoicereturn ? '' : 'btn-return'}}" style="border-right: 1px solid #ebeef5;" bindtap="{{is_Invoicereturn ? 'blueToothInvoice' : ''}}">
         {{lang.print_btn_fr}}

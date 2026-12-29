@@ -9,8 +9,17 @@ import {
 } from './../../../apis/water'
 
 import {
-  wxAsyncApi,fmoney
+  wxAsyncApi,fmoney,
+  isAgtValidationPassed,
+  isAgtValidationPending,
+  extractAgtRequestId,
+  getAgtInvoiceData,
 } from './../../../utils/util'
+import {
+  obterAgtEstado,
+  issueAgtCreditNote,
+  pollObterAgtEstadoUntilDone,
+} from './../../../apis/admin'
 const blueToolth = require('./../../../utils/bluetoolth')
 const {
   arrEncoderCopy,
@@ -73,6 +82,7 @@ Page({
       isScroll: true,
       list: [],
       lang: lang.index,
+      userWaterInfo: lang.userWaterInfo,
       langDialog: lang.dialog,
       btnName: lang.btnName,
       searchStatusList: lang.searchStatusList, 
@@ -120,6 +130,7 @@ Page({
       const data = res.data.list.data || [];
       data.forEach(ele =>{
         ele.price = fmoney(Number(ele.price),2)
+        ele.invoice_status_text = this.mapInvoiceStatusText(ele)
       })
       const list = this.data.list.concat(data)
       const total = res.data.list.total || 0
@@ -276,6 +287,18 @@ Page({
     });
     this.onCloseTypePopup()
   },
+  mapInvoiceStatusText(item) {
+    const ui = (lang && lang.userWaterInfo) || (this.data && this.data.userWaterInfo) || {}
+    const s = Number(item && item.invoice_status)
+    const map = {
+      1: ui.wkj_status,
+      2: ui.ykj_status,
+      4: ui.kjz_status,
+      5: ui.kjsb_status,
+      6: ui.ncDone || ui.yqx_status,
+    }
+    return map[s] || ui.wkj_status || ''
+  },
   clickDelete(e){
     let that = this;
     let item = e.currentTarget.dataset.item;
@@ -286,15 +309,122 @@ Page({
       del_pop: true
     })
   },
+  resolveBillInvoiceDeleteState(res, item) {
+    const data = getAgtInvoiceData(res) || {}
+    const status = Number(
+      data.invoice_status != null
+        ? data.invoice_status
+        : (item && item.invoice_status)
+    )
+    if (status === 6) {
+      return 'credited'
+    }
+    if (isAgtValidationPassed(res) || status === 2) {
+      return 'issued'
+    }
+    if (isAgtValidationPending(res) || status === 4) {
+      return 'pending'
+    }
+    return 'none'
+  },
+  isBillInvoiceNeverIssuedError(err) {
+    const desc = String((err && (err.desc || err.msg || err.message)) || '')
+    return /尚未|未开具|没有.*发票|无发票|request_id|未找到|不存在/i.test(desc)
+      || Number(err && err.code) === 400
+  },
+  queryBillInvoiceForDelete(upId, item) {
+    const queryParams = {
+      source_type: 'user_payment',
+      up_id: upId,
+      item,
+    }
+    const invoiceNo = String(
+      (item && item.agt_invoice && item.agt_invoice.document_no)
+      || (item && (item.invoice_code || item.bill_invoice_code || item.agt_document_no))
+      || ''
+    ).trim()
+    if (invoiceNo) {
+      queryParams.document_no = invoiceNo
+    }
+    if (item && item.agt_request_id) {
+      queryParams.request_id = item.agt_request_id
+    }
+    return obterAgtEstado(queryParams).then((res) => {
+      return this.resolveBillInvoiceDeleteState(res, item)
+    }).catch((err) => {
+      if (this.isBillInvoiceNeverIssuedError(err) && Number(item && item.invoice_status) !== 2 && Number(item && item.invoice_status) !== 4) {
+        return 'none'
+      }
+      return Promise.reject(err)
+    })
+  },
+  pollBillInvoiceUntilSettled(upId, item) {
+    const queryParams = {
+      source_type: 'user_payment',
+      up_id: upId,
+      item,
+    }
+    return pollObterAgtEstadoUntilDone(queryParams).then((pack) => {
+      const finalRes = pack && (pack.finalRes || pack.estadoRes)
+      return this.resolveBillInvoiceDeleteState(finalRes, item)
+    })
+  },
+  creditNoteThenDelete(upId, doDelete) {
+    const oi = lang.otherInvoices || {}
+    wx.showLoading({ title: oi.agtDeleteNcLoading || '正在冲红…', mask: true })
+    return issueAgtCreditNote({
+      source_type: 'user_payment',
+      up_id: upId,
+      reason: 'Erro de lançamento',
+      poll: 1,
+    }).then((ncRes) => {
+      if (isAgtValidationPassed(ncRes) || Number((ncRes && ncRes.data && ncRes.data.invoice_status) || 0) === 6) {
+        wx.hideLoading()
+        doDelete()
+        return
+      }
+      const requestId = extractAgtRequestId(ncRes)
+      const queryParams = {
+        source_type: 'user_payment',
+        up_id: upId,
+        document_type: 'NC',
+        ncQuery: true,
+      }
+      if (requestId) {
+        queryParams.request_id = requestId
+      }
+      return pollObterAgtEstadoUntilDone(queryParams).then((pack) => {
+        wx.hideLoading()
+        const finalRes = pack && (pack.finalRes || pack.estadoRes)
+        if (finalRes && isAgtValidationPassed(finalRes)) {
+          doDelete()
+          return
+        }
+        wx.showToast({
+          title: (ncRes && ncRes.desc) || '冲红未完成，无法删除',
+          icon: 'none',
+        })
+      })
+    }).catch((e) => {
+      wx.hideLoading()
+      wx.showToast({
+        title: (e && e.desc) || '冲红未完成，无法删除',
+        icon: 'none',
+      })
+    })
+  },
   clickDeleteBtn(){
     let that = this;
     let del_selt_info = that.data.del_selt_info;
     let index = that.data.del_selt_index;
     let list = that.data.list;
-    const params = {
-      up_id: del_selt_info.up_id,
-    }
-    delUserPayment(params).then(res => {
+    const upId = del_selt_info.up_id || del_selt_info.id
+    const ui = lang.userWaterInfo || {}
+    const doDelete = () => {
+      const params = {
+        up_id: upId,
+      }
+      delUserPayment(params).then(res => {
       if(res.code == 200){
         wx.showToast({
           title: lang.message.success,
@@ -316,6 +446,41 @@ Page({
       wx.showToast({
         title: e.desc,
         icon: 'none'
+      })
+    })
+    }
+    if (!upId) {
+      doDelete()
+      return
+    }
+    wx.showLoading({
+      title: ui.agtQueryLoading || '查询状态中...',
+      mask: true,
+    })
+    that.queryBillInvoiceForDelete(upId, del_selt_info).then((state) => {
+      if (state === 'pending') {
+        return that.pollBillInvoiceUntilSettled(upId, del_selt_info)
+      }
+      return state
+    }).then((state) => {
+      if (state === 'pending') {
+        wx.hideLoading()
+        wx.showToast({
+          title: ui.agtPendingStatus || '开具中，请稍后删除',
+          icon: 'none',
+        })
+        return
+      }
+      if (state === 'issued') {
+        return that.creditNoteThenDelete(upId, doDelete)
+      }
+      wx.hideLoading()
+      doDelete()
+    }).catch((e) => {
+      wx.hideLoading()
+      wx.showToast({
+        title: (e && e.desc) || ui.agtStatusUnavailable || '开票状态查询失败',
+        icon: 'none',
       })
     })
   },
@@ -354,6 +519,7 @@ Page({
       const data = res.data.list.data || [];
       data.forEach(ele =>{
         ele.price = fmoney(Number(ele.price),2)
+        ele.invoice_status_text = this.mapInvoiceStatusText(ele)
       })
       const list = this.data.list.concat(data)
       const total = res.data.list.total || 0

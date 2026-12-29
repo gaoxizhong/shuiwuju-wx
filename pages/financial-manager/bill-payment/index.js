@@ -7,11 +7,13 @@ import {
   wxAsyncApi,
   fmoney,
   handleTimeValue,
-  resolveAgtPayLogDeleteGate,
   isAgtPayLogRedInkDone,
   isAgtValidationPending,
+  isAgtValidationPassed,
   getAgtInvoiceData,
   mergeAgtDocumentNo,
+  detectAgtDocTypeFromNumber,
+  isAgtDocumentFr,
 } from './../../../utils/util'
 Page({
 
@@ -375,7 +377,79 @@ Page({
     })
   },
 
-  /** 查询 AGT 状态 → 必要时 NC 冲红 → jc 删除（不调 fb_add_user_pay_log_number） */
+  queryPayLogDocEstado(item, documentType) {
+    const docNo = documentType === 'RG'
+      ? String(item.receipt_number || item.agt_rg_no || item.receipt_code || '').trim()
+      : String(item.invoice_code || item.bill_invoice_code || item.agt_document_no || item.bill_fr_code || '').trim()
+    const params = {
+      user_pay_log_id: item.id,
+      source_type: 'user_pay_log',
+      item,
+      defaultType: documentType,
+      document_type: documentType,
+    }
+    if (detectAgtDocTypeFromNumber(docNo) === documentType) {
+      params.document_no = docNo
+    }
+    return obterAgtEstado(params)
+  },
+  resolvePayLogDocType(item, estadoRes, fallbackType) {
+    const data = getAgtInvoiceData(estadoRes)
+    const no = String(
+      mergeAgtDocumentNo(null, estadoRes)
+      || data.document_no
+      || data.documentNo
+      || ''
+    ).trim()
+    return detectAgtDocTypeFromNumber(no)
+      || String(data.document_type || data.documentType || fallbackType || '').toUpperCase()
+  },
+  isPayLogFrIssued(item, estadoRes) {
+    const it = item || {}
+    const type = this.resolvePayLogDocType(it, estadoRes, '')
+    if (type && type !== 'FR') {
+      return false
+    }
+    const localFr = isAgtDocumentFr(it)
+      || detectAgtDocTypeFromNumber(it.invoice_code || it.bill_invoice_code || it.bill_fr_code || it.fr_code || '') === 'FR'
+    if (localFr) {
+      return Number(it.invoice_status) !== 5
+    }
+    return type === 'FR' && (isAgtValidationPassed(estadoRes) || Number(it.invoice_status) === 2)
+  },
+  isPayLogFrIssuing(item, estadoRes) {
+    const type = this.resolvePayLogDocType(item, estadoRes, 'FR')
+    if (type && type !== 'FR') {
+      return false
+    }
+    if (Number((item || {}).invoice_status) === 4 && (isAgtDocumentFr(item) || type === 'FR' || !type)) {
+      return true
+    }
+    return !!(estadoRes && isAgtValidationPending(estadoRes) && (type === 'FR' || isAgtDocumentFr(item)))
+  },
+  isPayLogRgIssued(item, estadoRes) {
+    const it = item || {}
+    if (isAgtDocumentFr(it) || this.isPayLogFrIssued(it, null)) {
+      return false
+    }
+    if (it.cancel_receipt_number) {
+      return false
+    }
+    const receiptNo = String(it.receipt_number || it.agt_rg_no || it.receipt_code || '').trim()
+    if (detectAgtDocTypeFromNumber(receiptNo) === 'RG') {
+      return true
+    }
+    if (Number(it.receipt_status) === 2 || Number(it.receipt_status) === 4) {
+      return true
+    }
+    const type = this.resolvePayLogDocType(it, estadoRes, '')
+    if (type === 'RG' || type === 'RC') {
+      return isAgtValidationPassed(estadoRes) || isAgtValidationPending(estadoRes) || Number(it.receipt_status) === 2
+    }
+    return false
+  },
+
+  /** 先查 FR：已开 FR 则冲红并删除；已开 RG 则拦截；FR/RG 都未开则直接删除 */
   runDeletePayLogWithAgtGate(item, index, options) {
     const that = this
     const opts = options || {}
@@ -386,21 +460,35 @@ Page({
       mask: true,
     })
     let agtQueryFailed = false
-    // 票种按编号前两位字母判断（FT/FR），勿写死 FT
-    return obterAgtEstado({
-      user_pay_log_id: item.id,
-      source_type: 'user_pay_log',
-      item,
-      defaultType: 'FT',
-    }).catch((err) => {
-      // 门禁查询失败：降级为「仅按本地缴费记录状态判定」，不再直接堵死删除。
-      // 本地已开票 → 仍走冲红；本地无票 → 直接删（与既有门禁语义一致）。
-      console.log('删除门禁查询 AGT 状态失败，降级为本地状态判定', err)
+    if (isAgtPayLogRedInkDone(item, null)) {
+      return that.delPayLogRecord(item).then((res) => {
+        wx.hideLoading()
+        if (res && res.code == 200) {
+          wx.showToast({
+            title: lang.message.success,
+            icon: 'none',
+            duration: 3000,
+          })
+          that.removePayLogFromList(index)
+        } else if (res) {
+          wx.showToast({ title: res.desc, icon: 'none' })
+        }
+      }).catch((e) => {
+        wx.hideLoading()
+        wx.showToast({
+          title: (e && e.desc) || oi.agtDeleteNcFail,
+          icon: 'none',
+        })
+      }).finally(() => {
+        that.setData({ is_return: true })
+      })
+    }
+    return that.queryPayLogDocEstado(item, 'FR').catch((err) => {
+      console.log('删除前查询 FR 状态失败，降级为本地状态判定', err)
       agtQueryFailed = true
       return null
-    }).then((estadoRes) => {
-      const gate = resolveAgtPayLogDeleteGate(item, agtQueryFailed ? null : estadoRes)
-      if (gate === 'forbid_issuing') {
+    }).then((frRes) => {
+      if (that.isPayLogFrIssuing(item, frRes)) {
         wx.hideLoading()
         wx.showToast({
           title: oi.agtDeleteIssuing,
@@ -409,21 +497,34 @@ Page({
         })
         return Promise.reject({ skipReset: true })
       }
-      if (gate === 'need_nc') {
+      if (that.isPayLogFrIssued(item, frRes)) {
         wx.showLoading({
           title: oi.agtDeleteNcLoading,
           mask: true,
         })
         return that.runNcThenMaybeDelete(item, comment).then((ncResult) => {
-          // 冲红已完成 → 继续删除
           if (ncResult && ncResult.done) {
             return ncResult
           }
-          // 冲红已提交但状态未确认 → 询问是否仍继续删除
           return that.confirmNcUnconfirmed(ncResult, item)
         })
       }
-      return estadoRes
+      return that.queryPayLogDocEstado(item, 'RG').catch((err) => {
+        console.log('删除前查询 RG 状态失败，降级为本地收据状态判定', err)
+        agtQueryFailed = true
+        return null
+      }).then((rgRes) => {
+        if (that.isPayLogRgIssued(item, rgRes)) {
+          wx.hideLoading()
+          wx.showToast({
+            title: oi.agtDeleteRgBlocked || '该缴费记录已开具收据，暂不能冲红和删除',
+            icon: 'none',
+            duration: 3000,
+          })
+          return Promise.reject({ skipReset: true })
+        }
+        return rgRes
+      })
     }).then(() => that.delPayLogRecord(item)).then((res) => {
       wx.hideLoading()
       if (res && res.code == 200) {

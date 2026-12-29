@@ -37,6 +37,33 @@
         <view class="info-item__label">{{lang.arrears_total}}</view>
         <view class="info-item__info">{{arrears_money_t}}（KZ）</view>
       </view>
+      <view class="ft-status-panel" wx:if="{{source === 'search-person' || source === 'business-hall'}}">
+        <view class="ft-status-panel__main">
+          <view class="ft-status-panel__title">{{ftPanelTitle}}</view>
+          <view class="ft-status-panel__row">
+            <text class="ft-status-pill ft-status-pill--{{ftStatusTone}}">{{ftStatusText}}</text>
+          </view>
+          <view class="ft-status-panel__no" wx:if="{{ftDocNo}}">{{lang.invoiceCodeLabel}}：{{ftDocNo}}</view>
+          <view class="ft-status-panel__no" wx:if="{{form.receipt_number}}">{{lang.receiptNumberLabel}}：{{form.receipt_number}}</view>
+        </view>
+        <view class="ft-status-panel__actions" wx:if="{{!isDeletedRecord}}">
+          <view
+            wx:if="{{ftCanQuery}}"
+            class="ft-status-btn ft-status-btn--query {{queryingFt ? 'ft-status-btn--disabled' : ''}}"
+            bindtap="{{queryingFt ? '' : 'queryFtStatus'}}"
+          >{{lang.queryStatus}}</view>
+          <view
+            wx:if="{{ftCanIssue}}"
+            class="ft-status-btn ft-status-btn--issue {{(ftfrSubmitting || !ftEnabled) ? 'ft-status-btn--disabled' : ''}}"
+            bindtap="{{(ftfrSubmitting || !ftEnabled) ? '' : 'openFtIssue'}}"
+          >{{lang.issueDocBtn}}</view>
+          <view
+            wx:if="{{ftCanPrint}}"
+            class="ft-status-btn ft-status-btn--issue"
+            bindtap="printIssuedFt"
+          >{{lang.printDocBtn}}</view>
+        </view>
+      </view>
       <view class="info-item">
         <view class="info-item__label">{{lang.waterList}}</view>
         <van-image width="200" height="140" fit="cover" src="{{form.image}}" />
@@ -44,24 +71,15 @@
     </scroll-view>
   </view>
   <!--
-    查表员 / 营业厅：始终展示 FT / FR / 其他金额
-    - 未支付：三个都可点
-    - 已支付 / FT·FR 完成后：前两个置灰，仅「其他金额」可点
+    查表员 / 营业厅：
+    - FT 状态与开具放在详情区
+    - 底部：去缴费，跳转缴费页后开 FR / RG
     financial-manager：同意 / 不同意
   -->
-  <view wx:if="{{!isDeletedRecord}}" class="btn {{(source === 'search-person' || source === 'business-hall') ? 'btn-vertical' : ''}}">
+  <view wx:if="{{!isDeletedRecord}}" class="btn">
     <block wx:if="{{source === 'search-person' || source === 'business-hall'}}">
-      <view class="btn-item {{(ftfrSubmitting || (ftFrDisabled && !agt_invoice_retryable)) ? 'btn-return' : ''}}" data-type="FT" bindtap="{{(ftfrSubmitting || (ftFrDisabled && !agt_invoice_retryable)) ? '' : 'openFtFrPay'}}">
-        <view>{{lang.ftBtn}}</view>
-        <view class="btn-item-sub">{{lang.payThisBillSub}}</view>
-      </view>
-      <view class="btn-item {{(ftfrSubmitting || (ftFrDisabled && !agt_invoice_retryable)) ? 'btn-return' : ''}}" data-type="FR" bindtap="{{(ftfrSubmitting || (ftFrDisabled && !agt_invoice_retryable)) ? '' : 'openFtFrPay'}}">
-        <view>{{lang.frBtn}}</view>
-        <view class="btn-item-sub">{{lang.payThisBillSub}}</view>
-      </view>
-      <view class="btn-item {{ftfrSubmitting ? 'btn-return' : ''}}" bindtap="{{ftfrSubmitting ? '' : 'showPayPopup'}}">
-        <view>{{lang.otherAmountBtn}}</view>
-        <view class="btn-item-sub">{{lang.otherAmountSub}}</view>
+      <view class="btn-item {{ftfrSubmitting ? 'btn-return' : ''}}" bindtap="{{ftfrSubmitting ? '' : 'goPay'}}">
+        {{lang.goPayBtn}}
       </view>
     </block>
 
@@ -132,7 +150,7 @@
       </van-cell-group>
       <view class="ftfr-pay-actions">
         <van-button type="info" block bind:click="submitFtFrPay" loading="{{ ftfrSubmitting }}">
-          {{ payDocType === 'FR' ? lang.submitPrintFr : lang.submitPrintFt }}
+          {{ payDocType === 'FR' ? lang.submitPrintFr : (payDocType === 'RG' ? lang.submitPrintRg : lang.submitPrintFt) }}
         </van-button>
       </view>
     </view>

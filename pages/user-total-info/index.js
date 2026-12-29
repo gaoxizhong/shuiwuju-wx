@@ -19,6 +19,9 @@ const {
   shouldDirectPrintAgtAfterIssue,
   isAgtIssueDocumentReadyForPrint,
   detectAgtDocTypeFromNumber,
+  getUserPaymentDocType,
+  isUserPaymentFtIssued,
+  isUserPaymentFrIssued,
 } = require('./../../utils/util')
 const blueToolth = require('./../../utils/bluetoolth')
 //只需要引用encoding.js,注意路径
@@ -40,6 +43,8 @@ const {
   getArrearsMoneySum,
   new_payWater,
   getUserBluetoolthInfoData,
+  getUserPayItemDetail,
+  printWater,
 } = require('./../../apis/water')
 const {
   handleCheckBill
@@ -122,7 +127,17 @@ Page({
     print_order_no: '', // 小票订单号（催缴单号）
     price: 0,
     fromOtherAmount: false,
+    fromBillPay: false,
     fromMeterReadingFr: false,
+    billPaid: false,
+    frEnabled: true,
+    rgEnabled: false,
+    showCashierBills: false,
+    cashierBills: [],
+    cashierBusy: false,
+    cashierAllIssued: false,
+    cashierReceipting: false,
+    cashierReceiptDone: false,
     bill_quota_display: '',
     pendingPrintFlow: '',
     payDocType: 'FT',
@@ -148,18 +163,40 @@ Factura Automatica`,
     }
 
     const wm_no = options.wm_no;
-    const wm_name = options.wm_name;
+    let wm_name = options.wm_name || ''
+    try {
+      wm_name = decodeURIComponent(wm_name)
+    } catch (e) {}
     const price = Number(options.price);
     const fromMeterReadingFr = options.from === 'meter-fr'
+    const fromBillPay = options.from === 'bill-pay'
     const up_id = options.up_id != null && options.up_id !== '' ? String(options.up_id) : ''
     const userInfo = app.globalData.userInfo || {}
     const billQuotaPatch = {}
-    if (fromMeterReadingFr && Number.isFinite(price)) {
+    if ((fromMeterReadingFr || fromBillPay) && Number.isFinite(price)) {
       billQuotaPatch.bill_quota_display = fmoney(price, 2)
       billQuotaPatch.paid_total_money = String(price)
-      billQuotaPatch.payDocType = 'FR'
-      billQuotaPatch.print_type = 'invoiceInfo'
+      billQuotaPatch.print_type = fromBillPay ? 'receiptInfo' : 'invoiceInfo'
+      if (fromMeterReadingFr) {
+        billQuotaPatch.payDocType = 'FR'
+      }
     }
+    if (fromBillPay) {
+      billQuotaPatch.payDocType = 'RG'
+      billQuotaPatch.print_type = 'receiptInfo'
+    }
+    const invoiceCode = options.invoice_code ? decodeURIComponent(options.invoice_code) : ''
+    const receiptNumber = options.receipt_number ? decodeURIComponent(options.receipt_number) : ''
+    const billItem = {
+      invoice_status: options.invoice_status,
+      invoice_code: invoiceCode,
+      receipt_status: options.receipt_status,
+      receipt_number: receiptNumber,
+    }
+    const billPaid = fromBillPay && options.status != null && options.status !== '' && Number(options.status) !== 1
+    const ftIssued = isUserPaymentFtIssued(billItem)
+    const frIssued = isUserPaymentFrIssued(billItem)
+    const rgDone = Number(options.receipt_status) === 2
     this.setData({
       lang: lang.userWaterInfo,
       btnName: lang.btnName,
@@ -174,8 +211,13 @@ Factura Automatica`,
       userInfo,
       is_yujiao: options.is_yujiao,
       fromOtherAmount: options.from === 'other-amount',
+      fromBillPay,
       fromMeterReadingFr,
       up_id,
+      billPaid,
+      frEnabled: fromBillPay ? (!billPaid && !ftIssued && !frIssued) : true,
+      rgEnabled: fromBillPay ? (ftIssued && Number(options.invoice_status) === 2 && !frIssued && !rgDone) : false,
+      invoice_code: invoiceCode || '',
       ...billQuotaPatch,
       // payStatusList: JSON.parse(payStatusList || '[]')
     })
@@ -202,13 +244,27 @@ Factura Automatica`,
       return
     }
     this.setData({ pendingPrintFlow: '' })
+    if (flow === 'cashier_rg') {
+      if (this.data.pay_success && this.data.cashierAllIssued && !this.data.cashierReceiptDone) {
+        this.setData({ showCashierBills: true })
+        this.submitCashierReceipt()
+      } else if (this.data.pay_success) {
+        this.setData({ showCashierBills: true })
+        if (!this.data.cashierAllIssued) {
+          this.prepareCashierBillsThenIssue()
+        }
+      }
+      return
+    }
     if (flow === 'ftfr') {
       if (!this.data.pay_success) {
         this.new_onConfirmPay()
       } else if (isAgtFtSkipped(this.data.payDocType)) {
         // 临时测试：FT 不走 AGT，收款后直接本地打印
         this.getUserBluetoolthInfoData()
-      } else if (this.data.pay_log_id && (this.data.fromOtherAmount || this.data.fromMeterReadingFr)) {
+      } else if (this.data.fromBillPay && String(this.data.payDocType || '').toUpperCase() === 'RG') {
+        this.issueAgtInvoiceThenPrint(this.data.pay_log_id || this.data.up_id)
+      } else if (this.data.pay_log_id && (this.data.fromOtherAmount || this.data.fromMeterReadingFr || this.data.fromBillPay)) {
         this.issueAgtInvoiceThenPrint(this.data.pay_log_id)
       } else {
         this.getUserBluetoolthInfoData()
@@ -352,7 +408,8 @@ Factura Automatica`,
       const total_money = parseMoneyNumber(that.data.paid_total_money)
       if (!Number.isFinite(total_money)) {
         that.setData({
-          no_error: true
+          no_error: true,
+          cashierBusy: that.data.fromBillPay ? false : that.data.cashierBusy,
         })
         wx.showToast({
           title: lang.message.formWarning,
@@ -371,9 +428,6 @@ Factura Automatica`,
       if(params.pay_way == 4){
         params.cheque_number = that.data.cheque_number;
       }
-      if (that.data.up_id) {
-        params.user_payment_id = that.data.up_id
-      }
       new_payWater(params).then(res => {
         // 支付成功：data.data.id = 缴费单支付记录ID，用于 AGT source_id
         const pay_log_id = (res.data && res.data.data && res.data.data.id) || ''
@@ -386,10 +440,16 @@ Factura Automatica`,
           user_payment_info: res.data.user_payment_info, // 缴费记录下的缴费单信息
           total_water: res.data.total_water, // 总用水量
           invoice_code: res.data.invoice_code,
-          pay_log_id
+          pay_log_id,
+          billPaid: that.data.fromBillPay ? true : that.data.billPaid,
+          frEnabled: that.data.fromBillPay ? false : that.data.frEnabled,
         })
         //获取用户待缴费金额接口 
         that.getArrearsMoneySum(that.data.wm_no);
+        if (that.data.fromBillPay) {
+          that.openCashierBillPopup(res)
+          return
+        }
         // 从「其他金额」进入：收款后先开 AGT FT/FR，再打印
         if (isAgtFtSkipped(that.data.payDocType)) {
           // 临时测试：FT 不走 AGT，收款后直接本地打印（本地发号 fb_add_user_pay_log_number）
@@ -400,6 +460,9 @@ Factura Automatica`,
           that.getUserBluetoolthInfoData();
         }
       }).catch((res) => {
+        if (that.data.fromBillPay) {
+          that.setData({ cashierBusy: false })
+        }
         wx.showToast({
           title: res.desc,
           icon: 'none'
@@ -470,15 +533,22 @@ Factura Automatica`,
       meter,
       explicitTaxId: opts.customer_tax_id,
     }).then((customerTaxId) => {
+      const docType = String(documentType || 'FT').toUpperCase()
+      const hangRgOnBill = docType === 'RG' && this.data.fromBillPay && this.data.up_id
       const params = {
-        document_type: documentType || 'FT',
+        document_type: docType,
         poll: 0,
         poll_times: 0,
         poll_interval: 3,
-        source_type: 'user_pay_log',
-        // 缴费单支付记录ID：支付接口返回 data.data.id
-        source_id: sourceId || this.data.pay_log_id || (this.data.user_PayFees_info && this.data.user_PayFees_info.id),
         customer_tax_id: customerTaxId,
+      }
+      if (hangRgOnBill) {
+        params.source_type = 'user_payment'
+        params.up_id = this.data.up_id
+      } else {
+        params.source_type = 'user_pay_log'
+        // 缴费单支付记录ID：支付接口返回 data.data.id
+        params.source_id = sourceId || this.data.pay_log_id || (this.data.user_PayFees_info && this.data.user_PayFees_info.id)
       }
       if (companyName) {
         params.company_name = companyName
@@ -491,8 +561,11 @@ Factura Automatica`,
     const that = this
     const otherInvoices = that.data.otherInvoices || lang.otherInvoices
     const dialog = (getApp().globalData.lang || {}).dialog || {}
-    const sourceId = payLogId || that.data.pay_log_id || (that.data.user_PayFees_info && that.data.user_PayFees_info.id)
     const documentType = String(that.data.payDocType || 'FT').toUpperCase()
+    const hangRgOnBill = documentType === 'RG' && that.data.fromBillPay && that.data.up_id
+    const sourceId = hangRgOnBill
+      ? that.data.up_id
+      : (payLogId || that.data.pay_log_id || (that.data.user_PayFees_info && that.data.user_PayFees_info.id))
     if (!sourceId) {
       wx.showToast({
         title: otherInvoices.noDemandNoteId,
@@ -625,14 +698,25 @@ Factura Automatica`,
 
     // 仅真实 AGT 票号（FT/FR/… 前缀）或 request_id 才续查 obter
     // 支付接口返回的本地 invoice_code（如 20261227…）不是 AGT 编号，首次开票应直接 issue
-    const rawDoc = String(that.data.agt_document_no || that.data.invoice_code || '').trim()
-    const resumeDocNo = detectAgtDocTypeFromNumber(rawDoc) ? rawDoc : ''
+    const rawDoc = String(
+      hangRgOnBill
+        ? (that.data.agt_document_no || '')
+        : (that.data.agt_document_no || that.data.invoice_code || '')
+    ).trim()
+    const resumeDocNo = detectAgtDocTypeFromNumber(rawDoc) === documentType
+      || (documentType === 'RG' && detectAgtDocTypeFromNumber(rawDoc) === 'RG')
+      ? rawDoc
+      : ''
     const resumeReq = String(that.data.agt_request_id || '').trim()
     if (resumeReq || resumeDocNo) {
       const queryParams = {
         defaultType: detectAgtDocTypeFromNumber(resumeDocNo) || documentType,
-        source_type: 'user_pay_log',
-        user_pay_log_id: sourceId,
+        source_type: hangRgOnBill ? 'user_payment' : 'user_pay_log',
+      }
+      if (hangRgOnBill) {
+        queryParams.up_id = sourceId
+      } else {
+        queryParams.user_pay_log_id = sourceId
       }
       if (resumeDocNo) {
         queryParams.document_no = resumeDocNo
@@ -711,12 +795,397 @@ Factura Automatica`,
     }
     return true
   },
+  onCloseCashierBills() {
+    this.setData({ showCashierBills: false })
+  },
+  onCashierRgSubmit() {
+    if (!this.data.is_return || this.data.cashierBusy) {
+      return
+    }
+    if (this.data.pay_success) {
+      this.setData({ showCashierBills: true })
+      if (!this.data.cashierAllIssued) {
+        this.prepareCashierBillsThenIssue()
+      }
+      return
+    }
+    if (!this.validatePayForm()) {
+      return
+    }
+    this.setData({
+      payDocType: 'RG',
+      print_type: 'receiptInfo',
+    })
+    this.payThenOpenCashierBills()
+  },
+  payThenOpenCashierBills() {
+    if (this.data.cashierBusy || this.data.pay_success) {
+      if (this.data.pay_success) {
+        this.openCashierBillPopup()
+      }
+      return
+    }
+    this.setData({ cashierBusy: true })
+    this.new_onConfirmPay()
+  },
+  mapCashierBills(list) {
+    const rows = Array.isArray(list) ? list : []
+    return rows.map((item, index) => {
+      const agt = item.agt_invoice || {}
+      const code = String(
+        (String(agt.document_type || '').toUpperCase() === 'FT' ? agt.document_no : '')
+        || item.invoice_code
+        || item.bill_invoice_code
+        || item.agt_document_no
+        || ''
+      ).trim()
+      const ftNo = detectAgtDocTypeFromNumber(code) === 'FT' ? code : ''
+      const invoiceStatus = Number(item.invoice_status)
+      const issued = invoiceStatus === 2 && !!ftNo
+      // 缴费金额取本催缴单自身字段，不用页面实缴金额
+      const price = item.pay_money != null && item.pay_money !== ''
+        ? item.pay_money
+        : (item.arrears_money != null && item.arrears_money !== ''
+          ? item.arrears_money
+          : (item.price != null && item.price !== '' ? item.price : ''))
+      const upId = item.up_id || item.user_payment_id || item.payment_id || item.id || ''
+      return {
+        rowKey: upId || `bill-${index}`,
+        up_id: upId,
+        price,
+        ftNo,
+        status: issued ? 'done' : 'wait',
+        requestId: item.agt_request_id || agt.request_id || '',
+        invoiceStatus,
+      }
+    })
+  },
+  openCashierBillPopup(payRes) {
+    const list = (payRes && payRes.data && payRes.data.user_payment_info) || this.data.user_payment_info || []
+    const cashierBills = this.mapCashierBills(list)
+    const cashierAllIssued = cashierBills.length > 0 && cashierBills.every((item) => item.status === 'done')
+    this.setData({
+      showCashierBills: true,
+      cashierBills,
+      cashierAllIssued,
+      cashierBusy: !cashierAllIssued,
+    })
+    if (!cashierAllIssued) {
+      this.prepareCashierBillsThenIssue()
+    }
+  },
+  applyCashierBillIdFallback(bills) {
+    const rows = (bills || []).slice()
+    const pageUpId = this.data.up_id
+    if (pageUpId && rows.length === 1 && !rows[0].up_id) {
+      rows[0] = Object.assign({}, rows[0], {
+        up_id: pageUpId,
+        rowKey: pageUpId,
+      })
+    }
+    return rows
+  },
+  prepareCashierBillsThenIssue() {
+    const that = this
+    const bills = that.data.cashierBills || []
+    const missingId = !bills.length || bills.some((item) => !item.up_id)
+    const startIssue = (nextBills) => {
+      const cashierBills = that.applyCashierBillIdFallback(nextBills)
+      const cashierAllIssued = cashierBills.length > 0 && cashierBills.every((item) => item.status === 'done')
+      that.setData({
+        cashierBills,
+        cashierAllIssued,
+        cashierBusy: !cashierAllIssued,
+      })
+      if (!cashierAllIssued) {
+        that.issuePendingCashierBills(0)
+      }
+    }
+    if (!missingId) {
+      startIssue(bills)
+      return
+    }
+    const payLogId = that.data.pay_log_id
+    if (!payLogId) {
+      startIssue(bills)
+      return
+    }
+    getUserPayItemDetail({ user_pay_log_id: payLogId }).then((res) => {
+      const detailList = (res && res.data && (res.data.list || res.data.user_payment_info)) || []
+      if (detailList.length) {
+        const mapped = that.mapCashierBills(detailList)
+        const merged = mapped.map((item, index) => {
+          const prev = bills[index] || {}
+          return Object.assign({}, item, {
+            price: item.price !== '' && item.price != null ? item.price : prev.price,
+            up_id: item.up_id || prev.up_id,
+            rowKey: item.up_id || prev.up_id || item.rowKey,
+          })
+        })
+        startIssue(merged.length ? merged : bills)
+        return
+      }
+      startIssue(bills)
+    }).catch(() => {
+      startIssue(bills)
+    })
+  },
+  patchCashierBill(index, patch) {
+    const cashierBills = (this.data.cashierBills || []).slice()
+    if (!cashierBills[index]) {
+      return
+    }
+    cashierBills[index] = Object.assign({}, cashierBills[index], patch)
+    const cashierAllIssued = cashierBills.length > 0 && cashierBills.every((item) => item.status === 'done')
+    this.setData({
+      cashierBills,
+      cashierAllIssued,
+    })
+  },
+  issuePendingCashierBills(startIndex) {
+    const bills = this.data.cashierBills || []
+    let index = Number(startIndex) || 0
+    while (index < bills.length && bills[index].status === 'done') {
+      index += 1
+    }
+    if (index >= bills.length) {
+      const cashierAllIssued = bills.length > 0 && bills.every((item) => item.status === 'done')
+      this.setData({ cashierBusy: false, cashierAllIssued })
+      return
+    }
+    this.setData({ cashierBusy: true })
+    this.issueOneCashierBill(index).then(() => {
+      this.issuePendingCashierBills(index + 1)
+    }).catch(() => {
+      this.issuePendingCashierBills(index + 1)
+    })
+  },
+  issueOneCashierBill(index) {
+    const that = this
+    const bill = (that.data.cashierBills || [])[index]
+    that.patchCashierBill(index, { status: 'loading' })
+    if (!bill || !bill.up_id) {
+      that.patchCashierBill(index, { status: 'fail' })
+      wx.showToast({
+        title: (that.data.otherInvoices || {}).noDemandNoteId || '缺少催缴单ID，无法开具 FT',
+        icon: 'none',
+      })
+      return Promise.reject(new Error('no up_id'))
+    }
+    const failBill = (err, extra) => {
+      that.patchCashierBill(index, Object.assign({ status: 'fail' }, extra || {}))
+      wx.showToast({
+        title: (err && err.desc) || (that.data.otherInvoices || {}).agtIssueFail || '开票失败',
+        icon: 'none',
+      })
+      return Promise.reject(err || {})
+    }
+    const queryBill = (requestId, documentNo) => {
+      const queryParams = {
+        source_type: 'user_payment',
+        up_id: bill.up_id,
+        document_type: 'FT',
+        defaultType: 'FT',
+      }
+      if (requestId) queryParams.request_id = requestId
+      if (documentNo) queryParams.document_no = documentNo
+      return pollObterAgtEstadoUntilDone(queryParams).then((pack) => {
+        const finalRes = pack && (pack.finalRes || pack.estadoRes)
+        const ftNo = mergeAgtDocumentNo(null, finalRes) || documentNo || ''
+        const nextRequestId = (pack && pack.request_id) || requestId || ''
+        if (finalRes && isAgtValidationPassed(finalRes)) {
+          that.patchCashierBill(index, {
+            status: 'done',
+            ftNo: detectAgtDocTypeFromNumber(ftNo) === 'FT' ? ftNo : (bill.ftNo || ftNo),
+            requestId: nextRequestId,
+            invoiceStatus: 2,
+          })
+          return { passed: true, ftNo, requestId: nextRequestId }
+        }
+        return {
+          passed: false,
+          pending: !!(finalRes && isAgtValidationPending(finalRes)),
+          ftNo: ftNo || bill.ftNo,
+          requestId: nextRequestId,
+          finalRes,
+        }
+      })
+    }
+    const startIssue = () => fetchAgtCustomerTaxId({
+      wm_no: that.data.wm_no,
+    }).then((customerTaxId) => issueAgtInvoiceThenQueryEstado({
+      document_type: 'FT',
+      poll: 0,
+      poll_times: 0,
+      poll_interval: 3,
+      source_type: 'user_payment',
+      up_id: bill.up_id,
+      customer_tax_id: customerTaxId,
+      company_name: that.data.wm_name || '',
+    })).then(({ issueRes, finalRes, request_id }) => {
+      const ftNo = mergeAgtDocumentNo(issueRes, finalRes)
+      const requestId = request_id || extractAgtRequestId(finalRes) || extractAgtRequestId(issueRes)
+      if (isAgtValidationPassed(finalRes) || isAgtValidationPassed(issueRes)) {
+        that.patchCashierBill(index, {
+          status: 'done',
+          ftNo: ftNo || bill.ftNo,
+          requestId: requestId || '',
+          invoiceStatus: 2,
+        })
+        return
+      }
+      return queryBill(requestId, ftNo).then((result) => {
+        if (result && result.passed) {
+          return
+        }
+        return failBill(result && result.finalRes, {
+          ftNo: (result && result.ftNo) || ftNo || bill.ftNo,
+          requestId: (result && result.requestId) || requestId || '',
+        })
+      })
+    })
+
+    const shouldQueryFirst = Number(bill.invoiceStatus) === 2
+      || Number(bill.invoiceStatus) === 4
+      || !!bill.requestId
+      || !!bill.ftNo
+      || bill.status === 'fail'
+    const run = shouldQueryFirst
+      ? queryBill(bill.requestId, bill.ftNo).then((result) => {
+        if (result && result.passed) {
+          return
+        }
+        if (result && result.pending) {
+          return failBill(result.finalRes, {
+            ftNo: result.ftNo,
+            requestId: result.requestId,
+          })
+        }
+        return startIssue()
+      }).catch(() => startIssue())
+      : startIssue()
+
+    return run.catch((err) => {
+      const current = (that.data.cashierBills || [])[index] || {}
+      if (current.status === 'fail') {
+        return Promise.reject(err)
+      }
+      return failBill(err)
+    })
+  },
+  issueCashierReceipt() {
+    const that = this
+    if (!that.data.cashierAllIssued || that.data.cashierBusy || that.data.cashierReceipting) {
+      return
+    }
+    runAfterBluetoothGate(that, 'cashier_rg', () => {
+      that.submitCashierReceipt()
+    })
+  },
+  submitCashierReceipt() {
+    const that = this
+    if (!that.data.cashierAllIssued || that.data.cashierReceipting) {
+      return
+    }
+    const upIds = (that.data.cashierBills || []).map((item) => item.up_id).filter(Boolean)
+    if (!upIds.length) {
+      return
+    }
+    that.setData({ cashierReceipting: true, cashierBusy: true })
+    fetchAgtCustomerTaxId({
+      wm_no: that.data.wm_no,
+    }).then((customerTaxId) => {
+      const payload = {
+        document_type: 'RG',
+        poll: 0,
+        poll_times: 0,
+        poll_interval: 3,
+        source_type: 'user_payment',
+        customer_tax_id: customerTaxId,
+        company_name: that.data.wm_name || '',
+      }
+      if (upIds.length > 1) {
+        payload.up_ids = upIds
+      } else {
+        payload.up_id = upIds[0]
+      }
+      return issueAgtInvoiceThenQueryEstado(payload)
+    }).then(({ issueRes, finalRes, request_id }) => {
+      const documentNo = mergeAgtDocumentNo(issueRes, finalRes)
+      const requestId = request_id || extractAgtRequestId(finalRes) || extractAgtRequestId(issueRes)
+      const afterRg = () => that.markCashierReceiptAndPrint(upIds, documentNo)
+      if (isAgtValidationPassed(finalRes) || isAgtValidationPassed(issueRes)) {
+        return afterRg()
+      }
+      const queryParams = {
+        source_type: 'user_payment',
+        up_id: upIds[0],
+        document_type: 'RG',
+        defaultType: 'RG',
+      }
+      if (requestId) queryParams.request_id = requestId
+      if (documentNo) queryParams.document_no = documentNo
+      return pollObterAgtEstadoUntilDone(queryParams).then((pack) => {
+        const estado = pack && (pack.finalRes || pack.estadoRes)
+        if (estado && isAgtValidationPassed(estado)) {
+          return afterRg()
+        }
+        return Promise.reject(estado || {})
+      })
+    }).catch((err) => {
+      that.setData({ cashierReceipting: false, cashierBusy: false })
+      wx.showToast({
+        title: (err && err.desc) || '收据开具失败',
+        icon: 'none',
+      })
+    })
+  },
+  markCashierReceiptAndPrint(upIds, documentNo) {
+    const that = this
+    const api = that.data.source === 'search-person' ? printWater : handleBusinessHallBillReceipt
+    const tasks = (upIds || []).map((upId) => api({ up_id: upId }))
+    return Promise.all(tasks).then(() => {
+      that.setData({
+        cashierReceipting: false,
+        cashierBusy: false,
+        cashierReceiptDone: true,
+        showCashierBills: false,
+        print_type: 'receiptInfo',
+        agt_document_no: documentNo || that.data.agt_document_no,
+        invoice_code: documentNo || that.data.invoice_code,
+      })
+      that.getUserBluetoolthInfoData()
+    })
+  },
   // 从「其他金额」进入：底部 FT / FR
   onFtFrSubmit(e) {
     if (!this.data.is_return) {
       return
     }
     const payDocType = ((e.currentTarget.dataset.type) || 'FT').toUpperCase()
+    if (this.data.fromBillPay) {
+      if (payDocType === 'FR' && !this.data.frEnabled) {
+        return
+      }
+      if (payDocType === 'RG' && !this.data.rgEnabled) {
+        wx.showToast({
+          title: (this.data.lang || lang.userWaterInfo).rgNeedFt,
+          icon: 'none',
+        })
+        return
+      }
+    }
+    // 已收款且只需补开 RG：不再重复缴费
+    if (this.data.fromBillPay && payDocType === 'RG' && this.data.billPaid) {
+      this.setData({
+        payDocType,
+        print_type: 'invoiceInfo',
+      })
+      runAfterBluetoothGate(this, 'ftfr', () => {
+        this.issueAgtInvoiceThenPrint(this.data.up_id)
+      })
+      return
+    }
     if (!this.validatePayForm()) {
       return
     }
@@ -1106,7 +1575,9 @@ Factura Automatica`,
       that.setData({ print_order_no: printOrderNo })
       const payDocType = (that.data.payDocType || '').toUpperCase()
       let facturaTitle = 'Factura/Recibo'
-      if (payDocType === 'FT' || String(printInvoiceNo).indexOf('FT ') === 0) {
+      if (payDocType === 'RG' || String(printInvoiceNo).indexOf('RG ') === 0 || String(printInvoiceNo).indexOf('RC ') === 0) {
+        facturaTitle = 'Recibo'
+      } else if (payDocType === 'FT' || String(printInvoiceNo).indexOf('FT ') === 0) {
         facturaTitle = 'Factura'
       } else if (payDocType === 'FR' || String(printInvoiceNo).indexOf('FR ') === 0) {
         facturaTitle = 'Factura/Recibo'

@@ -440,6 +440,44 @@ function detectAgtDocTypeFromNumber(docNo) {
   return AGT_DOC_TYPE_RE.test(t) ? t : ''
 }
 
+function getUserPaymentDocType(item) {
+  const it = item || {}
+  const agt = it.agt_invoice || {}
+  const fromAgt = String(agt.document_type || it.agt_document_type || '').toUpperCase()
+  if (fromAgt === 'FT' || fromAgt === 'FR' || fromAgt === 'RG' || fromAgt === 'FA') {
+    return fromAgt
+  }
+  return detectAgtDocTypeFromNumber(
+    it.invoice_code || it.bill_invoice_code || it.agt_document_no || agt.document_no
+  )
+}
+
+function isUserPaymentFtIssued(item) {
+  const it = item || {}
+  const type = getUserPaymentDocType(it)
+  if (type === 'FR') return false
+  const status = Number(it.invoice_status)
+  if (type === 'FT' && (status === 2 || status === 4)) return true
+  if (!type && (status === 2 || status === 4)) {
+    const code = String(it.invoice_code || it.bill_invoice_code || it.agt_document_no || '')
+    return code.toUpperCase().indexOf('FR') !== 0
+  }
+  return false
+}
+
+function isUserPaymentFrIssued(item) {
+  const it = item || {}
+  const type = getUserPaymentDocType(it)
+  const status = Number(it.invoice_status)
+  return type === 'FR' && (status === 2 || status === 4)
+}
+
+function isUserPaymentRgIssued(item) {
+  const it = item || {}
+  if (Number(it.receipt_status) === 2 || Number(it.receipt_status) === 4) return true
+  return detectAgtDocTypeFromNumber(it.receipt_number) === 'RG'
+}
+
 /** UI/业务 payDocType → AGT tr_issue_agt_invoice 的 document_type */
 function resolveAgtIssueDocumentType(payDocType) {
   const t = String(payDocType || 'FR').toUpperCase()
@@ -601,9 +639,12 @@ function normalizeObterAgtEstadoParams(data) {
   const sourceType = String(
     raw.source_type || (item && item.source_type) || ''
   ).trim()
+  const upId = raw.up_id
+    || (sourceType === 'user_payment' ? raw.source_id : 0)
+    || 0
   const payLogId = raw.user_pay_log_id
     || (item && sourceType === 'user_pay_log' && item.id)
-    || (item && !sourceType && item.id && !raw.demand_note_id ? item.id : null)
+    || (item && sourceType !== 'user_payment' && !raw.up_id && !sourceType && item.id && !raw.demand_note_id ? item.id : null)
   const demandNoteId = raw.demand_note_id
     || (sourceType === 'user_pay_demand_note' && (raw.source_id || (item && item.id)))
     || 0
@@ -617,6 +658,14 @@ function normalizeObterAgtEstadoParams(data) {
   const out = {}
   if (raw.document_no) out.document_no = raw.document_no
 
+  // FT 催缴单冲红：显式 source_type=user_payment
+  if (apiDocType === 'NC' && upId && sourceType === 'user_payment' && !ncRequestId) {
+    return {
+      source_type: 'user_payment',
+      up_id: Number(upId),
+      document_type: 'NC',
+    }
+  }
   // NC + 缴费记录：后端契约示例仅 user_pay_log_id + document_type（勿带 source_type / poll）
   if (apiDocType === 'NC' && payLogId && !ncRequestId) {
     return {
@@ -652,6 +701,12 @@ function normalizeObterAgtEstadoParams(data) {
     out.demand_note_id = demandNoteId
     if (sourceType) out.source_type = sourceType
     else out.source_type = 'user_pay_demand_note'
+    out.document_type = apiDocType
+    return out
+  }
+  if (upId && sourceType === 'user_payment') {
+    out.up_id = Number(upId)
+    out.source_type = 'user_payment'
     out.document_type = apiDocType
     return out
   }
@@ -874,6 +929,10 @@ module.exports = {
   mergePayLogItemFromAgtObter,
   resolveAgtPayLogDeleteGate,
   detectAgtDocTypeFromNumber,
+  getUserPaymentDocType,
+  isUserPaymentFtIssued,
+  isUserPaymentFrIssued,
+  isUserPaymentRgIssued,
   resolveAgtObterDocumentType,
   normalizeObterAgtEstadoParams,
   resolveAgtObterLookupForm,

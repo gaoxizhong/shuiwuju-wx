@@ -153,6 +153,64 @@
 .btn-item.btn-item-2{
   background: #ff0000;
 }
+.related-bills {
+  margin: 16rpx 24rpx 0;
+  padding: 16rpx 20rpx 8rpx;
+  background: #f7f8fa;
+  border-radius: 12rpx;
+}
+
+.related-bills__title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 26rpx;
+  font-weight: 600;
+  color: #323233;
+  margin-bottom: 8rpx;
+}
+
+.related-bills__toggle {
+  font-size: 24rpx;
+  font-weight: 400;
+  color: #1989fa;
+}
+
+.related-bills__head,
+.related-bills__row {
+  display: flex;
+  align-items: flex-start;
+}
+
+.related-bills__head {
+  font-size: 22rpx;
+  font-weight: 600;
+  color: #646566;
+  border-bottom: 1px solid #ebedf0;
+}
+
+.related-bills__row {
+  font-size: 22rpx;
+  color: #323233;
+  border-bottom: 1px dotted #ebedf0;
+}
+
+.related-bills__head > view,
+.related-bills__row > view {
+  flex: 1;
+  min-width: 0;
+  padding: 14rpx 6rpx;
+  text-align: center;
+  word-break: break-all;
+}
+
+.related-bills__empty {
+  padding: 24rpx;
+  text-align: center;
+  font-size: 24rpx;
+  color: #999;
+}
+
 .agt-doc-panel {
   margin: 16rpx 24rpx 8rpx;
   padding: 20rpx 24rpx 8rpx;
