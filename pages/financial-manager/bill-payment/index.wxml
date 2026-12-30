@@ -65,6 +65,19 @@
           <view class="item__money">
             {{lang.payTime}}：{{item.pay_time}}
           </view>
+          <view class="item__money">
+            {{userWaterInfo.ncNoLabel || 'NC编号'}}：{{item.ncNo || '—'}}
+          </view>
+          <view class="item__money" wx:if="{{item.ncStatusText}}">
+            {{userWaterInfo.docNcLabel || 'NC'}}：{{item.ncStatusText}}
+          </view>
+          <view
+            class="item-nc-query {{queryingNc ? 'item-nc-query--disabled' : ''}}"
+            wx:if="{{item.canQueryNc}}"
+            data-item="{{item}}"
+            data-index="{{index}}"
+            catchtap="queryDelNcStatus"
+          >{{userWaterInfo.queryStatus || '查询状态'}}</view>
         </view>
       </block>
     </scroll-view>

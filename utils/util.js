@@ -533,6 +533,7 @@ function resolveAgtObterDocumentType(hints) {
   const h = hints || {}
   const pick = (v) => {
     const t = String(v || '').trim().toUpperCase()
+    if (t === 'RC') return 'RG'
     return AGT_DOC_TYPE_RE.test(t) ? t : ''
   }
 
@@ -585,13 +586,13 @@ function resolveAgtObterDocumentType(hints) {
   return pick(h.defaultType) || 'FT'
 }
 
-/** 提交 obter 时的 document_type：接口用 RC，前端 UI 常用 RG */
+/** 提交 obter 时的 document_type：收据查询传 RG */
 function normalizeObterDocumentTypeForApi(docType, options) {
   const opts = options || {}
   if (opts.ncOnly) return 'NC'
   const t = String(docType || 'FT').toUpperCase()
   if (t === 'NC') return 'NC'
-  if (t === 'RG' || t === 'RC') return 'RC'
+  if (t === 'RG' || t === 'RC') return 'RG'
   if (t === 'FT' || t === 'FR' || t === 'FA') return t
   return 'FT'
 }
@@ -600,7 +601,7 @@ function normalizeObterDocumentTypeForApi(docType, options) {
  * 组装 tr_obter_agt_estado 请求体（不向后端传 item）
  *
  * 三选一主键：request_id / submission_id / 业务单 ID（user_pay_log_id 或 demand_note_id）
- * document_type：原票 FT/FR/RC；查冲红须传 NC；不传则后端取该业务最新一条
+ * document_type：原票 FT/FR/RG；查冲红须传 NC；不传则后端取该业务最新一条
  *
  * @param {Object} data
  * @param {Object} [data.item]              缴费/收费单（仅前端：推断票种、取 id）

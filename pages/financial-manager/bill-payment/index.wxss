@@ -61,6 +61,20 @@
 .item__money {
   padding-bottom: 6rpx;
 }
+.item-nc-query {
+  display: inline-block;
+  margin-top: 8rpx;
+  padding: 8rpx 16rpx;
+  font-size: 22rpx;
+  line-height: 1.2;
+  color: #1989fa;
+  background: #fff;
+  border: 1px solid #1989fa;
+  border-radius: 8rpx;
+}
+.item-nc-query--disabled {
+  opacity: 0.45;
+}
 
 .item__status {
   position: absolute;

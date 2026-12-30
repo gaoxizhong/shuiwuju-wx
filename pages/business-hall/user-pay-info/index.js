@@ -213,15 +213,27 @@ Page({
     const invoiceHint = (invoiceDocType === 'FR' ? hints.FR : hints.FT) || hints.FT
     const invoiceStatusNum = Number(item.invoice_status)
     const receiptStatusNum = Number(item.receipt_status)
-    const rgDocNo = rgIssued ? rgCode : ''
+    const receiptNo = String(item.receipt_number || item.agt_rg_no || item.receipt_code || '').trim()
+    const receiptNoType = detectAgtDocTypeFromNumber(receiptNo)
+    // receipt_number 若是 FR/FT，不能当成这张缴费记录已开 RG
+    const receiptNoIsInvoice = receiptNoType === 'FR' || receiptNoType === 'FT' || receiptNoType === 'FA'
+    const rgNo = receiptNoType === 'RG' ? receiptNo : rgCode
+    const rgIssuedNow = !receiptNoIsInvoice && (
+      !!rgNo
+      || rgIssued
+      || (receiptStatusNum === 2 && !item.cancel_receipt_number)
+    )
+    const rgDocNo = rgIssuedNow ? rgNo : ''
     // 已开 FR（发票/收据二合一）后不应再把本地 receipt_status 显示成「AGT RG 已开具」
     const rgStatusLocal = frIssued
       ? { text: langUi.docFrReplaced || '已由 FR 开具', tone: 'muted' }
-      : (rgIssued ? { text: langUi.ykj_status, tone: 'ok' } : rgLocal)
+      : (receiptNoIsInvoice
+        ? { text: langUi.wkj_receipt_status || '未开具收据', tone: 'warn' }
+        : (rgIssuedNow ? { text: langUi.ykj_status, tone: 'ok' } : rgLocal))
     const ncDocNo = String(item.cancel_invoice_number || '').trim()
     const source = this.data.source
     const isReturn = !!this.data.is_return
-    const canPrintRg = isReturn && source === 'business-hall' && !frIssued
+    const canPrintRg = isReturn && source === 'business-hall' && !frIssued && !receiptNoIsInvoice && rgIssuedNow
     // AGT 模块不展示 FT，始终展示 FR
     const frDocNo = (codeType === 'FR' ? code : '')
       || String(item.bill_fr_code || item.fr_code || item.agt_fr_no || '').trim()
@@ -248,7 +260,7 @@ Page({
       agtHint: hints.FR,
       canQuery: canQueryFr,
       actionType: canPrintFr ? 'print' : '',
-      actionLabel: canPrintFr ? (langUi.printFtShort || langUi.printDocBtn) : '',
+      actionLabel: canPrintFr ? (langUi.printFrShort || '打印FR') : '',
       actionDisabled: !canPrintFr,
     })
     rows.push(

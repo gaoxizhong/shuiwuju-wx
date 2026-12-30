@@ -123,6 +123,9 @@ export const deletePayDemandNote = (data) => {
  * --- 其他收费缴费单（user_pay_demand_note）---
  * @param {string} data.source_type  固定为 user_pay_demand_note
  * @param {number} data.source_id    其他收费缴费单 ID（demand_note_id）
+ *   - FT  不收款，直接按收费单开票
+ *   - FR  当场付款后开票
+ *   - RG  已开 FT 并收款后开收据核销
  *
  * --- 预交费等支付记录（user_pay_log）---
  * @param {string} [data.source_type]  user_pay_log
@@ -167,7 +170,7 @@ export const issueAgtInvoice = (data) => {
  *
  * 主键：request_id / submission_id / 催缴单 up_id / demand_note_id
  * 催缴单查询传 up_id（或 source_type=user_payment）；不再用缴费记录 ID
- * document_type：原票 FT、FR、RC（RG 会映射为 RC）；查冲红传 NC；可不传（取该业务最新一条）
+ * document_type：原票 FT、FR、RG；查冲红传 NC；可不传（取该业务最新一条）
  * 查法由 `utils/util.js` `normalizeObterAgtEstadoParams` 统一组装，页面勿手拼冲突字段。
  *
  * @param {string} [data.request_id]
@@ -177,7 +180,7 @@ export const issueAgtInvoice = (data) => {
  * @param {number} [data.demand_note_id]
  * @param {number} [data.source_id]
  * @param {string} [data.source_type]       user_payment | user_pay_log | user_pay_demand_note
- * @param {string} [data.document_type]     FT / FR / RC / NC
+ * @param {string} [data.document_type]     FT / FR / RG / NC
  * @param {boolean} [data.ncQuery]          true → 强制 NC（冲红轮询）
  *
  * 响应关注：invoice_ok、validation_status(V|I|P)、document_no、rate_limited（约 2 分钟后再查）
@@ -213,7 +216,7 @@ export const obterAgtEstado = (data) => {
  * @param {number} [data.poll_interval=3]
  *
  * 催缴单示例：{ source_type: 'user_payment', up_id, reason, poll: 0 }
- * 其他收费单示例：source_type=user_pay_demand_note + demand_note_id
+ * 其他收费单示例：{ source_type: 'user_pay_demand_note', demand_note_id, reason, poll: 0 }
  */
 export const issueAgtCreditNote = (data) => {
   const baseUrl = getApp().globalData.baseUrl

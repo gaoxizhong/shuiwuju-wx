@@ -66,6 +66,12 @@
         <view class="item__money">
           {{lang.createTime}}：{{item.created_at}}
         </view>
+        <view class="item__money" wx:if="{{item.type == 1}}">
+          {{userWaterInfo.invoiceStatusLabel}}：{{item.invoice_status_text}}
+        </view>
+        <view class="item__money" wx:if="{{item.type == 1 && (item.invoice_code || item.agt_document_no || item.bill_invoice_code)}}">
+          {{userWaterInfo.invoiceCodeLabel}}：{{item.invoice_code || item.agt_document_no || item.bill_invoice_code}}
+        </view>
         <view class="item__action" wx:if="{{item.pay_status === 0}}">
           <view
             class="item__status__btn"

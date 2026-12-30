@@ -476,6 +476,13 @@ Factura Automatica`,
       })
       return
     }
+    if (!upId) {
+      wx.showToast({
+        title: (this.data.otherInvoices || lang.otherInvoices).noDemandNoteId,
+        icon: 'none',
+      })
+      return
+    }
     wxAsyncApi('navigateTo', {
       url: `/pages/user-total-info/index?wm_no=${wmNo}&wm_name=${wmName}&source=search-person&from=meter-fr&is_yujiao=${isYujiao}&price=${price}&up_id=${upId}`,
     }).then(() => {

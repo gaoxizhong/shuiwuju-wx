@@ -30,7 +30,7 @@
         <van-field type="digit" custom-style="flex-direction: column;" title-width="100%" error="{{descontos_error}}"     bind:blur="handBlurdescontos"  bind:change="handleInputdescontos" label="{{lang.descontos}}  (%)" model:value="{{ discount_money }}" placeholder="{{lang.descontos}}" />
       </van-cell-group>
       <van-cell-group>
-        <van-field type="digit" custom-style="flex-direction: column;" title-width="100%" required error="{{no_error}}" bind:blur="handleReading"  bind:change="handleInputMoney" label="{{lang.paid_total_money}}  (KZ)" model:value="{{ paid_total_money }}" placeholder="{{lang.paid_total_money}}" />
+        <van-field type="digit" custom-style="flex-direction: column;" title-width="100%" required error="{{no_error}}" readonly="{{fromMeterReadingFr}}" bind:blur="handleReading" bind:change="handleInputMoney" label="{{lang.paid_total_money}}  (KZ)" model:value="{{ paid_total_money }}" placeholder="{{lang.paid_total_money}}" />
       </van-cell-group>
       <van-cell-group>
         <van-field custom-style="flex-direction: column;" title-width="100%" readonly required error="{{pay_type_error}}" label="{{lang.pay_type}}" model:value="{{ pay_text }}" placeholder="{{lang.pay_type}}" bindtap="showPayPopup"/>
@@ -43,28 +43,11 @@
     </view>
   </view>
   <view class="btn">
-    <!-- 从催缴单详情「去缴费」进入：只保留 RG -->
-    <block wx:if="{{fromBillPay}}">
-      <view class="btn-item {{(is_return && !cashierBusy) ? '' : 'btn-return'}}" data-type="RG" bindtap="{{(is_return && !cashierBusy) ? 'onCashierRgSubmit' : ''}}">
-        <view>{{lang.rcBtn}}</view>
-        <view class="btn-item-sub">{{lang.rgBillSub}}</view>
-      </view>
-    </block>
-    <!-- 从缴费详情「其他金额」进入：FT / FR -->
-    <block wx:elif="{{fromOtherAmount}}">
-      <view class="btn-item {{is_return ? '' : 'btn-return'}}" style="border-right: 1px solid #ebeef5;" data-type="FT" bindtap="{{is_return ? 'onFtFrSubmit' : ''}}">
-        <view>{{lang.ftBtn}}</view>
-        <view class="btn-item-sub">{{lang.submitPrintSub}}</view>
-      </view>
-      <view class="btn-item {{is_return ? '' : 'btn-return'}}" data-type="FR" bindtap="{{is_return ? 'onFtFrSubmit' : ''}}">
-        <view>{{lang.frBtn}}</view>
-        <view class="btn-item-sub">{{lang.submitPrintSub}}</view>
-      </view>
-    </block>
-    <block wx:elif="{{fromMeterReadingFr}}">
-      <view class="btn-item {{is_return ? '' : 'btn-return'}}" data-type="FR" bindtap="{{is_return ? 'onFtFrSubmit' : ''}}">
-        <view>{{lang.frBtn}}</view>
-        <view class="btn-item-sub">{{lang.submitPrintFr}}</view>
+    <!-- 收银 / 按金额 / 抄表：支付前只收款，开票类型等关联催缴单出来后再定 -->
+    <block wx:if="{{fromBillPay || fromOtherAmount || fromMeterReadingFr}}">
+      <view class="btn-item {{(is_return && !cashierBusy) ? '' : 'btn-return'}}" bindtap="{{(is_return && !cashierBusy) ? 'onAmountPaySubmit' : ''}}">
+        <view>{{lang.confirmPayBtn || btnName.pay}}</view>
+        <view class="btn-item-sub">{{lang.confirmPaySub}}</view>
       </view>
     </block>
     <block wx:else>
@@ -99,9 +82,18 @@
         </view>
       </view>
       <view class="cashier-bills__empty" wx:if="{{!cashierBills.length}}">{{lang.noData || '—'}}</view>
-      <view class="cashier-bills__hint">{{lang.cashierRgNeedAllFt}}</view>
+      <view class="cashier-bills__hint">{{cashierInvoiceHint || lang.cashierRgNeedAllFt}}</view>
       <view class="cashier-bills__actions">
         <van-button
+          wx:if="{{cashierInvoiceMode === 'FR'}}"
+          type="info"
+          block
+          disabled="{{cashierBusy}}"
+          loading="{{cashierReceipting}}"
+          bind:click="issuePayLogFr"
+        >{{lang.submitPrintFr || lang.frBtn}}</van-button>
+        <van-button
+          wx:elif="{{cashierInvoiceMode === 'RG'}}"
           type="info"
           block
           disabled="{{!cashierAllIssued || cashierBusy}}"

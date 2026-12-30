@@ -41,19 +41,46 @@
         <view class="info-item__label">{{lang.proformaNoLabel}}</view>
         <view class="info-item__info">{{itemInfo.proforma_number}}</view>
       </view>
+      <view class="ft-status-panel" wx:if="{{itemInfo.type != 2}}">
+        <view class="ft-status-panel__main">
+          <view class="ft-status-panel__title">{{ftPanelTitle}}</view>
+          <view class="ft-status-panel__row">
+            <text class="ft-status-pill ft-status-pill--{{ftStatusTone}}">{{ftStatusText}}</text>
+          </view>
+          <view class="ft-status-panel__no" wx:if="{{ftDocNo}}">{{userWaterInfo.invoiceCodeLabel}}：{{ftDocNo}}</view>
+          <view class="ft-status-panel__no" wx:if="{{agt_receipt_no || itemInfo.receipt_number}}">{{userWaterInfo.receiptNumberLabel}}：{{agt_receipt_no || itemInfo.receipt_number}}</view>
+        </view>
+        <view class="ft-status-panel__actions">
+          <view
+            wx:if="{{ftCanQuery}}"
+            class="ft-status-btn ft-status-btn--query {{queryingFt ? 'ft-status-btn--disabled' : ''}}"
+            bindtap="{{queryingFt ? '' : 'queryFtStatus'}}"
+          >{{userWaterInfo.queryStatus}}</view>
+          <view
+            wx:if="{{ftCanIssue}}"
+            class="ft-status-btn ft-status-btn--issue {{(ftIssuing || !ftEnabled) ? 'ft-status-btn--disabled' : ''}}"
+            bindtap="{{(ftIssuing || !ftEnabled) ? '' : 'openFtIssue'}}"
+          >{{userWaterInfo.issueDocBtn}}</view>
+          <view
+            wx:if="{{ftCanPrint}}"
+            class="ft-status-btn ft-status-btn--issue"
+            bindtap="printIssuedFt"
+          >{{userWaterInfo.printDocBtn}}</view>
+        </view>
+      </view>
     </view>
   </view>
-  <!-- 正式收费 type=1：AGT FT/FR/RG -->
+  <!-- 正式收费 type=1：FT 不收款；FR 当场付款；RG 收款后核销 -->
   <view class="btn btn-vertical" wx:if="{{itemInfo.type != 2}}">
-    <view class="btn-item {{(!is_return || (itemInfo.pay_status == 1 && !agt_invoice_retryable)) ? 'btn-return' : ''}}" data-type="FT" bindtap="{{(!is_return || (itemInfo.pay_status == 1 && !agt_invoice_retryable)) ? '' : 'openDocPay'}}">
+    <view class="btn-item {{(!is_return || !ftEnabled || ftIssuing) ? 'btn-return' : ''}}" data-type="FT" bindtap="{{(!is_return || !ftEnabled || ftIssuing) ? '' : 'openDocPay'}}">
       <view>{{lang.ftBtn}}</view>
       <view class="btn-item-sub">{{lang.ftSub}}</view>
     </view>
-    <view class="btn-item {{(!is_return || (itemInfo.pay_status == 1 && !agt_invoice_retryable)) ? 'btn-return' : ''}}" data-type="FR" bindtap="{{(!is_return || (itemInfo.pay_status == 1 && !agt_invoice_retryable)) ? '' : 'openDocPay'}}">
+    <view class="btn-item {{(!is_return || !frEnabled) ? 'btn-return' : ''}}" data-type="FR" bindtap="{{(!is_return || !frEnabled) ? '' : 'openDocPay'}}">
       <view>{{lang.frBtn}}</view>
       <view class="btn-item-sub">{{lang.frSub}}</view>
     </view>
-    <view class="btn-item {{is_return && !rcDisabled ? '' : 'btn-return'}}" data-type="RG" bindtap="{{is_return && !rcDisabled ? 'openDocPay' : ''}}">
+    <view class="btn-item {{is_return && rgEnabled ? '' : 'btn-return'}}" data-type="RG" bindtap="{{is_return && rgEnabled ? 'openDocPay' : ''}}">
       <view>{{lang.rcBtn}}</view>
       <view class="btn-item-sub">{{lang.rcSub}}</view>
     </view>

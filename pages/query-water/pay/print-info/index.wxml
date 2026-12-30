@@ -87,7 +87,7 @@
         {{lang.print_btn_ft}}
       </view>
       <view class="btn-item {{is_Invoicereturn ? '' : 'btn-return'}}" style="border-right: 1px solid #ebeef5;" bindtap="{{is_Invoicereturn ? 'blueToothInvoice' : ''}}">
-        {{lang.print_btn_fr}}
+        {{lang.print_btn_pay || lang.print_btn_fr}}
       </view>
     </view>
   </view>

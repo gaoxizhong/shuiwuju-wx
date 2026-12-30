@@ -22,9 +22,11 @@ Page({
    */
   data: {
     lang: lang.index,
+    userWaterInfo: lang.userWaterInfo,
     otherInvoices: lang.otherInvoices,
     langDialog: lang.dialog,
     btnName: lang.btnName,
+    queryingNc: false,
     page: 1,
     total: 0,
     isScroll: true,
@@ -59,6 +61,7 @@ Page({
     const etime = this.data.endTime
     this.setData({
       lang: lang.index,
+      userWaterInfo: lang.userWaterInfo,
       otherInvoices: lang.otherInvoices,
       langDialog: lang.dialog,
       btnName: lang.btnName,
@@ -605,6 +608,148 @@ Page({
     })
     
   },
+  pickDelPayLogNcNo(item) {
+    const it = item || {}
+    return String(
+      it.cancel_invoice_number
+      || it.nc_document_no
+      || it.agt_nc_no
+      || it.cancel_invoice_no
+      || it.ncNo
+      || ''
+    ).trim()
+  },
+  mapDelPayLogItem(item) {
+    const ui = this.data.userWaterInfo || lang.userWaterInfo || {}
+    const row = Object.assign({}, item || {})
+    const ncNo = this.pickDelPayLogNcNo(row)
+    const ncDone = isAgtPayLogRedInkDone(row, null) || Number(row.invoice_status) === 6
+    const ncPending = !ncDone && (
+      !!row.ncPending
+      || !!ncNo
+      || !!row.agt_nc_request_id
+      || !!row.nc_request_id
+    )
+    row.ncNo = ncNo
+    row.ncStatusText = ncDone
+      ? (ui.ncDone || '已冲红')
+      : (ncPending ? (ui.kjz_status || '开具中') : (ui.ncNone || '未冲红'))
+    row.canQueryNc = !!(row.user_pay_log_id || row.id)
+    return row
+  },
+  patchDelPayLogItem(index, patch) {
+    const delPayLogList = (this.data.delPayLogList || []).slice()
+    if (!delPayLogList[index]) {
+      return
+    }
+    delPayLogList[index] = this.mapDelPayLogItem(Object.assign({}, delPayLogList[index], patch || {}))
+    this.setData({ delPayLogList })
+  },
+  queryDelNcStatus(e) {
+    const that = this
+    if (that.data.queryingNc) {
+      return
+    }
+    const item = (e.currentTarget && e.currentTarget.dataset && e.currentTarget.dataset.item) || {}
+    const index = Number(e.currentTarget && e.currentTarget.dataset && e.currentTarget.dataset.index)
+    const payLogId = item.user_pay_log_id || item.id
+    const ui = that.data.userWaterInfo || lang.userWaterInfo || {}
+    const oi = that.data.otherInvoices || lang.otherInvoices || {}
+    if (!payLogId) {
+      wx.showToast({
+        title: ui.ncQueryNone || '尚未冲红，无法查询 NC 状态',
+        icon: 'none',
+      })
+      return
+    }
+    that.setData({ queryingNc: true })
+    wx.showLoading({
+      title: ui.agtQueryLoading || '查询状态中...',
+      mask: true,
+    })
+    const obterParams = {
+      user_pay_log_id: payLogId,
+      item,
+      document_type: 'NC',
+      defaultType: 'NC',
+      ncQuery: true,
+    }
+    const ncNo = that.pickDelPayLogNcNo(item)
+    if (ncNo) {
+      obterParams.document_no = ncNo
+    }
+    obterAgtEstado(obterParams).then((res) => {
+      wx.hideLoading()
+      that.setData({ queryingNc: false })
+      const data = getAgtInvoiceData(res) || {}
+      const documentNo = mergeAgtDocumentNo(null, res) || ncNo || ''
+      if (data.rate_limited === true) {
+        that.patchDelPayLogItem(index, {
+          cancel_invoice_number: documentNo || item.cancel_invoice_number,
+          ncNo: documentNo,
+        })
+        wx.showToast({
+          title: oi.agtRateLimit || ui.agtPendingStatus || '开具中',
+          icon: 'none',
+          duration: 3000,
+        })
+        return
+      }
+      if (isAgtValidationPassed(res) || isAgtPayLogRedInkDone(item, res)) {
+        that.patchDelPayLogItem(index, {
+          cancel_invoice_number: documentNo || item.cancel_invoice_number,
+          ncNo: documentNo,
+          invoice_status: 6,
+          agt_business_status: 6,
+        })
+        wx.showToast({
+          title: documentNo
+            ? `${ui.agtValid || 'AGT已通过'} · ${documentNo}`
+            : (ui.ncDone || '已冲红'),
+          icon: 'none',
+          duration: 3000,
+        })
+        return
+      }
+      if (isAgtValidationPending(res)) {
+        that.patchDelPayLogItem(index, {
+          cancel_invoice_number: documentNo || item.cancel_invoice_number,
+          ncNo: documentNo,
+          ncPending: true,
+        })
+        wx.showToast({
+          title: documentNo
+            ? `${ui.agtPendingStatus || 'AGT校验中'} · ${documentNo}`
+            : (ui.agtPendingStatus || 'AGT校验中'),
+          icon: 'none',
+          duration: 3000,
+        })
+        return
+      }
+      that.patchDelPayLogItem(index, {
+        cancel_invoice_number: documentNo || item.cancel_invoice_number,
+        ncNo: documentNo,
+      })
+      wx.showToast({
+        title: oi.agtFailTitle || ui.agtInvalid || 'AGT未通过',
+        icon: 'none',
+        duration: 3000,
+      })
+    }).catch((err) => {
+      wx.hideLoading()
+      that.setData({ queryingNc: false })
+      const desc = String((err && err.desc) || '')
+      let title = desc || oi.agtIssueFail || ui.agtInvalid || '查询失败'
+      if (/request_id|submission_id|document_type=NC|尚未|未开具|没有.*发票|无发票|未找到|不存在/i.test(desc) || Number(err && err.code) === 400) {
+        title = ui.ncQueryNone || '尚未冲红，无法查询 NC 状态'
+      }
+      wx.showToast({
+        title: title.slice(0, 80),
+        icon: 'none',
+        duration: 3000,
+      })
+    })
+  },
   getDelAllUserPayLog(){
     let that = this;
     const params = {
@@ -621,7 +766,8 @@ Page({
         ele.total_money = fmoney(Number(ele.total_money),2);
         ele.after_arrears_money = fmoney(Number(ele.after_arrears_money),2);
       })
-      const delPayLogList = this.data.delPayLogList.concat(data)
+      const mapped = data.map((ele) => that.mapDelPayLogItem(ele))
+      const delPayLogList = this.data.delPayLogList.concat(mapped)
       this.setData({
         delPayLogList,
       })

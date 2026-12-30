@@ -34,9 +34,11 @@ const {
   isFrCombinedIssued,
   isRgAgtIssued,
   resolveLocalDocNo,
-  isAgtFtSkipped,
   shouldDirectPrintAgtAfterIssue,
   isAgtIssueDocumentReadyForPrint,
+  getUserPaymentDocType,
+  isUserPaymentFtIssued,
+  isUserPaymentFrIssued,
 } = require('./../../utils/util')
 //只需要引用encoding.js,注意路径
 var encoding = require("./../../utils/encoding.js")
@@ -53,6 +55,7 @@ const {
   payDemandNote,
   issueAgtInvoiceThenQueryEstado,
   pollObterAgtEstadoUntilDone,
+  obterAgtEstado,
 } = require('./../../apis/admin')
 const GBK = require('./../../utils/gbk.min')
 
@@ -63,6 +66,7 @@ Page({
    */
   data: {
     lang: lang.index,
+    userWaterInfo: lang.userWaterInfo,
     otherInvoices: lang.otherInvoices,
     btnName: lang.btnName,
     langDialog: lang.dialog,
@@ -125,6 +129,19 @@ Page({
     pendingPrintFlow: '',
     rcDisabled: false,
     local_doc_no: '', // 本地单号（不接 AGT 时的票号兜底）
+    agt_receipt_no: '',
+    ftEnabled: true,
+    frEnabled: true,
+    rgEnabled: true,
+    ftPanelTitle: '',
+    ftStatusText: '',
+    ftStatusTone: 'warn',
+    ftDocNo: '',
+    ftCanQuery: false,
+    ftCanIssue: false,
+    ftCanPrint: false,
+    queryingFt: false,
+    ftIssuing: false,
   },
 
   /**
@@ -136,6 +153,7 @@ Page({
     let that = this;
     that.setData({
       lang: lang.index,
+      userWaterInfo: lang.userWaterInfo,
       otherInvoices: lang.otherInvoices,
       btnName: lang.btnName,
       langDialog: lang.dialog,
@@ -163,11 +181,15 @@ Page({
       rcDisabled: isFrCombinedIssued(itemInfo),
       agt_document_no: itemInfo.agt_document_no || itemInfo.invoice_code || itemInfo.bill_invoice_code || '',
       agt_request_id: itemInfo.agt_request_id || itemInfo.request_id || '',
-      agt_validation_done: false,
-      agt_invoice_retryable: !!(itemInfo.agt_request_id || itemInfo.agt_document_no),
+      agt_receipt_no: itemInfo.receipt_number || '',
+      agt_validation_done: Number(itemInfo.invoice_status) === 2,
+      agt_invoice_retryable: Number(itemInfo.invoice_status) === 4
+        || Number(itemInfo.invoice_status) === 5
+        || !!(itemInfo.agt_request_id || itemInfo.agt_document_no),
       // 未接 AGT 时的票号兜底：先取收费单自带单号，收款响应 / 收费单 ID 后续再补
       local_doc_no: resolveLocalDocNo(itemInfo),
     })
+    this.syncDemandInvoiceActionState()
 
     if (wx.getStorageSync('operatorNameList')) {
       let operatorNameList = JSON.parse(wx.getStorageSync('operatorNameList'));
@@ -182,10 +204,12 @@ Page({
     this.setData({
       is_return: true,
       lang: lang.index,
+      userWaterInfo: lang.userWaterInfo,
       otherInvoices: lang.otherInvoices,
       btnName: lang.btnName,
       langDialog: lang.dialog
     })
+    this.syncDemandInvoiceActionState()
     this.resumePendingPrintFlow()
   },
 
@@ -214,6 +238,14 @@ Page({
     }
     if (flow === 'demand_agt_issue') {
       this.issueAgtInvoiceThenPrint()
+      return
+    }
+    if (flow === 'ft_issue') {
+      this.issueFtWithoutPay()
+      return
+    }
+    if (flow === 'ft_print') {
+      this.printIssuedFt()
     }
   },
 
@@ -320,14 +352,36 @@ Page({
     }
   },
   /** 持久化 AGT request_id / 票号（与抄表缴费一致，便于续查 obter） */
-  persistAgtIssueMeta({ requestId, documentNo, validated }) {
+  persistAgtIssueMeta({ requestId, documentNo, validated, documentType }) {
     const itemInfo = Object.assign({}, this.data.itemInfo || {})
+    const docType = String(
+      documentType
+      || detectAgtDocTypeFromNumber(documentNo)
+      || this.data.payDocType
+      || ''
+    ).toUpperCase()
+    const isRg = docType === 'RG' || detectAgtDocTypeFromNumber(documentNo) === 'RG'
     const req = requestId != null && requestId !== ''
       ? String(requestId)
-      : (this.data.agt_request_id || itemInfo.agt_request_id || '')
+      : (isRg ? '' : (this.data.agt_request_id || itemInfo.agt_request_id || ''))
     const doc = documentNo != null && documentNo !== ''
       ? String(documentNo)
-      : (this.data.agt_document_no || itemInfo.agt_document_no || '')
+      : (isRg
+        ? (this.data.agt_receipt_no || itemInfo.receipt_number || '')
+        : (this.data.agt_document_no || itemInfo.agt_document_no || ''))
+    if (isRg) {
+      if (doc) {
+        itemInfo.receipt_number = doc
+      }
+      itemInfo.receipt_status = validated === true ? 2 : (doc || req ? 4 : (itemInfo.receipt_status || 1))
+      this.setData({
+        itemInfo,
+        agt_receipt_no: doc,
+        rcDisabled: isFrCombinedIssued(itemInfo),
+      })
+      this.syncDemandInvoiceActionState()
+      return
+    }
     if (doc) {
       itemInfo.agt_document_no = doc
       itemInfo.invoice_code = doc
@@ -335,12 +389,21 @@ Page({
       const fromNo = detectAgtDocTypeFromNumber(doc)
       if (fromNo) {
         itemInfo.agt_document_type = fromNo
+      } else if (docType) {
+        itemInfo.agt_document_type = docType
       }
     }
     if (req) {
       itemInfo.agt_request_id = req
     }
     const validationDone = validated === true
+    if (validationDone) {
+      itemInfo.invoice_status = 2
+    } else if (doc || req) {
+      if (Number(itemInfo.invoice_status) !== 2) {
+        itemInfo.invoice_status = 4
+      }
+    }
     const retryable = !validationDone && !!(req || doc || (itemInfo && itemInfo.id))
     this.setData({
       itemInfo,
@@ -350,16 +413,114 @@ Page({
       agt_invoice_retryable: retryable,
       rcDisabled: isFrCombinedIssued(itemInfo),
     })
+    this.syncDemandInvoiceActionState()
+  },
+
+  mapInvoiceStatusView(status) {
+    const ui = this.data.userWaterInfo || lang.userWaterInfo || {}
+    const s = Number(status)
+    const map = {
+      1: { text: ui.wkj_status, tone: 'warn' },
+      2: { text: ui.ykj_status, tone: 'ok' },
+      4: { text: ui.kjz_status, tone: 'pending' },
+      5: { text: ui.kjsb_status, tone: 'error' },
+      6: { text: ui.ncDone || ui.yqx_status, tone: 'muted' },
+    }
+    return map[s] || map[1]
+  },
+
+  isDemandFtValidated() {
+    const itemInfo = this.data.itemInfo || {}
+    if (isUserPaymentFrIssued(itemInfo) || isFrCombinedIssued(itemInfo)) {
+      return false
+    }
+    const docType = getUserPaymentDocType(itemInfo)
+    if (docType === 'FR' || docType === 'RG') {
+      return false
+    }
+    if (this.data.agt_validation_done && docType !== 'FR') {
+      return true
+    }
+    const code = String(
+      itemInfo.invoice_code
+      || itemInfo.bill_invoice_code
+      || itemInfo.agt_document_no
+      || this.data.agt_document_no
+      || ''
+    ).trim()
+    return Number(itemInfo.invoice_status) === 2
+      && (docType === 'FT' || detectAgtDocTypeFromNumber(code) === 'FT' || !docType)
+  },
+
+  syncDemandInvoiceActionState() {
+    const itemInfo = this.data.itemInfo || {}
+    if (Number(itemInfo.type) === 2) {
+      return
+    }
+    const ui = this.data.userWaterInfo || lang.userWaterInfo || {}
+    const paid = Number(itemInfo.pay_status) === 1
+    const cancelled = Number(itemInfo.invoice_status) === 6
+    const docType = getUserPaymentDocType(itemInfo)
+    const invoiceStatus = Number(itemInfo.invoice_status) || 1
+    const retryable = this.data.agt_invoice_retryable && !this.data.agt_validation_done
+    const ftIssued = isUserPaymentFtIssued(itemInfo) || this.isDemandFtValidated()
+    const frIssued = isUserPaymentFrIssued(itemInfo) || isFrCombinedIssued(itemInfo)
+    const ftFailed = invoiceStatus === 5 && docType !== 'FR'
+    const ftEnabled = !cancelled && !frIssued && (!ftIssued || ftFailed || retryable)
+    const frEnabled = !cancelled && !frIssued && !ftIssued && (!paid || retryable)
+    const rgEnabled = !cancelled && !frIssued
+    let panelStatus = invoiceStatus
+    if (this.data.agt_validation_done && docType !== 'FR') panelStatus = 2
+    else if (retryable && panelStatus === 1) panelStatus = 4
+    const statusView = this.mapInvoiceStatusView(panelStatus)
+    const ftDocNo = String(
+      itemInfo.invoice_code
+      || itemInfo.bill_invoice_code
+      || itemInfo.agt_document_no
+      || this.data.agt_document_no
+      || ''
+    ).trim()
+    const panelIsFr = docType === 'FR' || frIssued
+    this.setData({
+      ftEnabled,
+      frEnabled,
+      rgEnabled,
+      rcDisabled: !rgEnabled,
+      ftPanelTitle: panelIsFr ? (ui.docFrLabel || 'FR') : (ui.docFtLabel || 'FT'),
+      ftStatusText: statusView.text,
+      ftStatusTone: statusView.tone,
+      ftDocNo: panelIsFr || docType === 'FT' || ftDocNo ? ftDocNo : '',
+      ftCanQuery: !cancelled && (panelStatus === 4 || panelStatus === 5 || (retryable && !!(this.data.agt_request_id || ftDocNo))),
+      ftCanIssue: !panelIsFr && ftEnabled,
+      ftCanPrint: !panelIsFr && panelStatus === 2 && !!ftDocNo,
+    })
   },
 
   shouldResumeAgtByQuery(opts) {
+    const docType = String((opts && opts.documentType) || this.data.payDocType || '').toUpperCase()
+    const itemInfo = this.data.itemInfo || {}
+    if (docType === 'RG') {
+      if (isRgAgtIssued(itemInfo, itemInfo.receipt_number || this.data.agt_receipt_no)
+        && Number(itemInfo.receipt_status) === 2) {
+        return false
+      }
+      if (itemInfo.receipt_number || this.data.agt_receipt_no) {
+        return true
+      }
+      return !!(opts && opts.resumeByDemandNote && itemInfo.id && Number(itemInfo.receipt_status) === 4)
+    }
     if (this.data.agt_validation_done) {
       return false
     }
-    if (this.data.agt_request_id || this.data.agt_document_no) {
+    const currentNo = String(this.data.agt_document_no || itemInfo.agt_document_no || itemInfo.invoice_code || '').trim()
+    const currentType = detectAgtDocTypeFromNumber(currentNo)
+    if (currentType && docType && currentType !== docType) {
+      return false
+    }
+    if (this.data.agt_request_id || currentNo) {
       return true
     }
-    if (opts && opts.resumeByDemandNote && this.data.itemInfo && this.data.itemInfo.id) {
+    if (opts && opts.resumeByDemandNote && itemInfo.id) {
       return true
     }
     return false
@@ -452,8 +613,9 @@ Page({
    * 有 request_id/票号先 obter（按编号前两位判类型）→ 再必要时 issue
    * 形式发票 type=2 不走 AGT
    */
-  issueAgtInvoiceThenPrint() {
+  issueAgtInvoiceThenPrint(flowOpts) {
     const that = this
+    const flow = flowOpts || {}
     const itemInfo = that.data.itemInfo || {}
     if (Number(itemInfo.type) === 2) {
       that.printProforma()
@@ -465,7 +627,9 @@ Page({
     const demandNoteId = itemInfo.id
 
     const doPrint = (documentNo, opts) => {
-      const printNo = documentNo || that.data.agt_document_no
+      const printNo = documentNo || (documentType === 'RG'
+        ? (that.data.agt_receipt_no || that.data.agt_document_no)
+        : that.data.agt_document_no)
       const validated = !(opts && opts.validated === false)
       const fromNo = detectAgtDocTypeFromNumber(printNo)
       const issuedType = fromNo || documentType
@@ -473,21 +637,41 @@ Page({
         requestId: that.data.agt_request_id,
         documentNo: printNo,
         validated,
+        documentType: issuedType,
       })
-      const itemPatch = Object.assign({}, that.data.itemInfo || {}, {
-        agt_document_no: printNo || that.data.agt_document_no,
-        agt_document_type: issuedType,
-      })
+      const itemPatch = Object.assign({}, that.data.itemInfo || {})
+      if (issuedType === 'RG') {
+        itemPatch.receipt_number = printNo || itemPatch.receipt_number
+        itemPatch.receipt_status = validated ? 2 : 4
+      } else {
+        itemPatch.agt_document_no = printNo || that.data.agt_document_no
+        itemPatch.agt_document_type = issuedType
+      }
       that.setData({
         itemInfo: itemPatch,
         rcDisabled: isFrCombinedIssued(itemPatch),
-        agt_validation_done: validated ? true : that.data.agt_validation_done,
-        agt_invoice_retryable: validated ? false : that.data.agt_invoice_retryable,
+        agt_validation_done: issuedType === 'RG'
+          ? that.data.agt_validation_done
+          : (validated ? true : that.data.agt_validation_done),
+        agt_invoice_retryable: issuedType === 'RG'
+          ? that.data.agt_invoice_retryable
+          : (validated ? false : that.data.agt_invoice_retryable),
       })
+      that.syncDemandInvoiceActionState()
+      if (flow.skipPrint) {
+        if (typeof flow.onSuccess === 'function') {
+          flow.onSuccess(printNo, validated)
+        }
+        return
+      }
       that.getUserBluetoolthInfoData(that.blueToothPrint)
+      if (typeof flow.onSuccess === 'function') {
+        flow.onSuccess(printNo, validated)
+      }
     }
 
     const handleAgtOutcome = ({ issueRes, finalRes, request_id }) => {
+      that.setData({ ftIssuing: false })
       const documentNo = mergeAgtDocumentNo(issueRes, finalRes)
       const requestId = request_id
         || extractAgtRequestId(finalRes)
@@ -498,6 +682,7 @@ Page({
         requestId,
         documentNo,
         validated: false,
+        documentType,
       })
       that.setData({
         agtInvoiceResult: (finalRes && finalRes.data) || finalRes || issueRes,
@@ -583,11 +768,12 @@ Page({
           handleAgtOutcome({ issueRes, finalRes, request_id })
         }).catch((e) => {
           wx.hideLoading()
+          that.setData({ ftIssuing: false })
           console.log('AGT开票失败', e)
           const req = extractAgtRequestId(e) || that.data.agt_request_id
           const doc = mergeAgtDocumentNo(e, null)
           if (req || doc) {
-            that.persistAgtIssueMeta({ requestId: req, documentNo: doc, validated: false })
+            that.persistAgtIssueMeta({ requestId: req, documentNo: doc, validated: false, documentType })
             that.setData({ agt_invoice_retryable: true })
           }
           wx.showModal({
@@ -610,14 +796,18 @@ Page({
       mask: true,
     })
 
-    if (that.shouldResumeAgtByQuery({ resumeByDemandNote: true })) {
+    if (that.shouldResumeAgtByQuery({ resumeByDemandNote: true, documentType })) {
       // 仅 AGT 票号前缀可作 document_no；本地流水号勿带去 obter
       const rawDoc = String(
-        that.data.agt_document_no
-        || (itemInfo.agt_document_no || itemInfo.invoice_code || itemInfo.bill_invoice_code)
-        || ''
+        documentType === 'RG'
+          ? (that.data.agt_receipt_no || itemInfo.receipt_number || '')
+          : (that.data.agt_document_no
+            || itemInfo.agt_document_no
+            || itemInfo.invoice_code
+            || itemInfo.bill_invoice_code
+            || '')
       ).trim()
-      const resumeDocNo = detectAgtDocTypeFromNumber(rawDoc) ? rawDoc : ''
+      const resumeDocNo = detectAgtDocTypeFromNumber(rawDoc) === documentType ? rawDoc : ''
       const queryParams = {
         document_type: documentType,
         defaultType: documentType,
@@ -629,7 +819,7 @@ Page({
       if (resumeDocNo) {
         queryParams.document_no = resumeDocNo
       }
-      if (that.data.agt_request_id) {
+      if (documentType !== 'RG' && that.data.agt_request_id) {
         queryParams.request_id = that.data.agt_request_id
       }
       that.pollObterForAgtIssue(queryParams).then((queryPack) => {
@@ -662,6 +852,47 @@ Page({
 
     startNewIssue()
   },
+  continueRgAfterPay() {
+    const that = this
+    const itemInfo = that.data.itemInfo || {}
+    const ui = that.data.userWaterInfo || lang.userWaterInfo || {}
+    if (isFrCombinedIssued(itemInfo)) {
+      that.toastRcBlockedByFr()
+      return
+    }
+    const reprintRg = isRgAgtIssued(itemInfo, itemInfo.receipt_number || that.data.agt_receipt_no)
+    if (reprintRg) {
+      that.setData({ payDocType: 'RG' })
+      runAfterBluetoothGate(that, 'local_print_only', () => {
+        that.getUserBluetoolthInfoData(that.blueToothPrint)
+      })
+      return
+    }
+    const issueRg = () => {
+      that.setData({ payDocType: 'RG' })
+      runAfterBluetoothGate(that, 'demand_agt_issue', () => {
+        that.issueAgtInvoiceThenPrint()
+      })
+    }
+    if (that.isDemandFtValidated()) {
+      issueRg()
+      return
+    }
+    that.setData({ payDocType: 'FT' })
+    that.issueAgtInvoiceThenPrint({
+      skipPrint: true,
+      onSuccess: (documentNo, validated) => {
+        if (!validated && !that.isDemandFtValidated()) {
+          wx.showToast({
+            title: ui.rgNeedFt || '请先开具 FT，收款后再开 RG',
+            icon: 'none',
+          })
+          return
+        }
+        issueRg()
+      },
+    })
+  },
   //  缴费
   payDemandNote() {
     let that = this;
@@ -673,20 +904,13 @@ Page({
     if (pay_success) {
       const payDocType = (that.data.payDocType || '').toUpperCase()
       if (payDocType === 'RG') {
-        if (isFrCombinedIssued(that.data.itemInfo)) {
-          that.toastRcBlockedByFr()
-          return
-        }
-        const reprintRg = isRgAgtIssued(that.data.itemInfo, that.data.agt_document_no)
-        if (reprintRg) {
-          runAfterBluetoothGate(that, 'local_print_only', () => {
-            that.getUserBluetoolthInfoData(that.blueToothPrint)
-          })
-        } else {
-          runAfterBluetoothGate(that, 'demand_agt_issue', () => {
-            that.issueAgtInvoiceThenPrint()
-          })
-        }
+        that.continueRgAfterPay()
+        return
+      }
+      if (payDocType === 'FR') {
+        runAfterBluetoothGate(that, 'demand_agt_issue', () => {
+          that.issueAgtInvoiceThenPrint()
+        })
         return
       }
       that.getUserBluetoolthInfoData(that.blueToothPrint)
@@ -720,29 +944,24 @@ Page({
           local_doc_no: localDocNo,
           itemInfo
         })
+        that.syncDemandInvoiceActionState()
         if (Number(itemInfo.type) === 2) {
           // 形式发票不应走收款；兜底本地打印
           that.printProforma()
           return
         }
         const payDocType = (that.data.payDocType || '').toUpperCase()
-        if (payDocType === 'RG' && isFrCombinedIssued(itemInfo)) {
-          that.toastRcBlockedByFr()
+        if (payDocType === 'RG') {
+          that.continueRgAfterPay()
           return
         }
-        const runAgt = () => {
-          that.issueAgtInvoiceThenPrint()
-        }
-        if (isAgtFtSkipped(payDocType)) {
-          // 临时测试：FT 不走 AGT，收款后直接本地打印（票号走本地兜底）
-          runAfterBluetoothGate(that, 'local_print_only', () => {
-            that.getUserBluetoolthInfoData(that.blueToothPrint)
+        if (payDocType === 'FR') {
+          runAfterBluetoothGate(that, 'demand_agt_issue', () => {
+            that.issueAgtInvoiceThenPrint()
           })
-        } else if (payDocType === 'RG' || payDocType === 'FT' || payDocType === 'FR') {
-          runAfterBluetoothGate(that, 'demand_agt_issue', runAgt)
-        } else {
-          that.getUserBluetoolthInfoData(that.blueToothPrint)
+          return
         }
+        that.getUserBluetoolthInfoData(that.blueToothPrint)
       }).catch((res) => {
         wx.showToast({
           title: res.desc,
@@ -806,6 +1025,155 @@ Page({
       no_error: false
     })
   },
+  toastFrBlockedByFt() {
+    const oi = this.data.otherInvoices || lang.otherInvoices
+    wx.showToast({
+      title: oi.frBlockedByFt || '已开具 FT，请收款后开 RG',
+      icon: 'none',
+      duration: 3000,
+    })
+  },
+  // FT：不收款，直接按收费单开票并打印
+  openFtIssue() {
+    if (!this.data.is_return || this.data.ftIssuing) {
+      return
+    }
+    const itemInfo = this.data.itemInfo || {}
+    if (Number(itemInfo.type) === 2) {
+      this.printProforma()
+      return
+    }
+    if (isUserPaymentFrIssued(itemInfo) || isFrCombinedIssued(itemInfo)) {
+      return
+    }
+    this.setData({ payDocType: 'FT' })
+    if (this.data.ftCanPrint && this.data.ftDocNo) {
+      this.printIssuedFt()
+      return
+    }
+    if (!this.data.ftEnabled && !this.data.ftCanIssue) {
+      return
+    }
+    runAfterBluetoothGate(this, 'ft_issue', () => {
+      this.issueFtWithoutPay()
+    })
+  },
+  issueFtWithoutPay() {
+    const that = this
+    const itemInfo = that.data.itemInfo || {}
+    if (!itemInfo.id) {
+      wx.showToast({
+        title: (that.data.otherInvoices || lang.otherInvoices).noDemandNoteId,
+        icon: 'none',
+      })
+      return
+    }
+    that.setData({ ftIssuing: true, payDocType: 'FT' })
+    that.issueAgtInvoiceThenPrint({
+      onSuccess: () => {
+        that.setData({ ftIssuing: false })
+      },
+    })
+  },
+  queryFtStatus() {
+    const that = this
+    if (that.data.queryingFt) {
+      return
+    }
+    const itemInfo = that.data.itemInfo || {}
+    if (!itemInfo.id) {
+      wx.showToast({
+        title: (that.data.otherInvoices || lang.otherInvoices).noDemandNoteId,
+        icon: 'none',
+      })
+      return
+    }
+    const ui = that.data.userWaterInfo || lang.userWaterInfo
+    const oi = that.data.otherInvoices || lang.otherInvoices
+    const docType = getUserPaymentDocType(itemInfo) === 'FR' ? 'FR' : 'FT'
+    const queryDocNo = String(that.data.ftDocNo || itemInfo.invoice_code || '').trim()
+    const params = {
+      source_type: 'user_pay_demand_note',
+      demand_note_id: itemInfo.id,
+      source_id: itemInfo.id,
+      document_type: docType,
+      defaultType: docType,
+      item: itemInfo,
+    }
+    if (detectAgtDocTypeFromNumber(queryDocNo) === docType) {
+      params.document_no = queryDocNo
+    }
+    if (that.data.agt_request_id) {
+      params.request_id = that.data.agt_request_id
+    }
+    that.setData({ queryingFt: true })
+    wx.showLoading({
+      title: ui.agtQueryLoading || oi.agtLoading,
+      mask: true,
+    })
+    obterAgtEstado(params).then((res) => {
+      wx.hideLoading()
+      that.setData({ queryingFt: false })
+      const documentNo = mergeAgtDocumentNo(null, res)
+      const requestId = extractAgtRequestId(res) || that.data.agt_request_id
+      if (isAgtValidationPassed(res)) {
+        that.persistAgtIssueMeta({
+          requestId,
+          documentNo,
+          validated: true,
+          documentType: docType,
+        })
+        wx.showToast({
+          title: documentNo ? `${ui.agtValid} · ${documentNo}` : ui.agtValid,
+          icon: 'none',
+        })
+        return
+      }
+      if (isAgtValidationPending(res)) {
+        that.persistAgtIssueMeta({
+          requestId,
+          documentNo,
+          validated: false,
+          documentType: docType,
+        })
+        wx.showToast({
+          title: ui.agtPendingStatus,
+          icon: 'none',
+        })
+        return
+      }
+      const nextItem = Object.assign({}, that.data.itemInfo || {}, { invoice_status: 5 })
+      that.setData({
+        itemInfo: nextItem,
+        agt_invoice_retryable: true,
+        agt_validation_done: false,
+      })
+      that.syncDemandInvoiceActionState()
+      wx.showToast({
+        title: ui.agtInvalid,
+        icon: 'none',
+      })
+    }).catch((err) => {
+      wx.hideLoading()
+      that.setData({ queryingFt: false })
+      wx.showToast({
+        title: String((err && err.desc) || ui.agtInvalid).slice(0, 80),
+        icon: 'none',
+      })
+    })
+  },
+  printIssuedFt() {
+    const docNo = this.data.ftDocNo || this.data.agt_document_no
+    if (!docNo) {
+      return
+    }
+    this.setData({
+      payDocType: getUserPaymentDocType(this.data.itemInfo) === 'FR' ? 'FR' : 'FT',
+    })
+    runAfterBluetoothGate(this, 'ft_print', () => {
+      this.getUserBluetoolthInfoData(this.blueToothPrint)
+    })
+  },
   // FT / FR / RG（仅正式收费 type=1；形式发票不走此入口）
   openDocPay(e) {
     if (!this.data.is_return) {
@@ -818,9 +1186,15 @@ Page({
       return
     }
     const payDocType = (e.currentTarget.dataset.type || 'FR').toUpperCase()
-    const canRetryAgt = this.data.agt_invoice_retryable && !this.data.agt_validation_done
-    // 已支付：仅 RG 可重打/补开；AGT 未通过时可续查
-    if (itemInfo.pay_status == 1 && payDocType !== 'RG' && !canRetryAgt) {
+    if (payDocType === 'FT') {
+      this.openFtIssue()
+      return
+    }
+    if (payDocType === 'FR' && (isUserPaymentFtIssued(itemInfo) || this.isDemandFtValidated())) {
+      this.toastFrBlockedByFt()
+      return
+    }
+    if (payDocType === 'FR' && !this.data.frEnabled) {
       return
     }
     if (payDocType === 'RG' && isFrCombinedIssued(itemInfo)) {
@@ -830,10 +1204,15 @@ Page({
     this.setData({
       payDocType
     })
-    if (canRetryAgt && (payDocType === 'FT' || payDocType === 'FR' || payDocType === 'RG')) {
+    const canRetryAgt = this.data.agt_invoice_retryable && !this.data.agt_validation_done
+    if (canRetryAgt && payDocType === 'FR' && Number(itemInfo.pay_status) === 1) {
       runAfterBluetoothGate(this, 'demand_agt_issue', () => {
         this.issueAgtInvoiceThenPrint()
       })
+      return
+    }
+    if (payDocType === 'RG' && Number(itemInfo.pay_status) === 1) {
+      this.continueRgAfterPay()
       return
     }
     this.printWaterInfo()
@@ -1045,7 +1424,11 @@ Page({
   resolvePrintDocLine() {
     const otherInvoices = this.data.otherInvoices || lang.otherInvoices
     const payDocType = (this.data.payDocType || '').toUpperCase()
-    const agtDocNo = String(this.data.agt_document_no || '').trim()
+    const agtDocNo = String(
+      (payDocType === 'RG' || payDocType === 'RC')
+        ? (this.data.agt_receipt_no || (this.data.itemInfo && this.data.itemInfo.receipt_number) || '')
+        : (this.data.agt_document_no || '')
+    ).trim()
     const localDocNo = this.resolveLocalDocNoValue()
     const docNo = agtDocNo || localDocNo
     if (!docNo) {
@@ -1102,9 +1485,10 @@ Contribuinte: ${userBluetoolthInfoData.water_meter.user_card}`;
 DATA: ${itemInfo.pay_status == 1 ? that.data.itemInfo.pay_time:date.time}`;
       let receiptInfo_TOTAL = `
 TOTAL: ${that.data.total_money} KZ`;
-      let receiptInfo_Pagamento = `
+      const unpaidFt = (that.data.payDocType || '').toUpperCase() === 'FT' && Number(itemInfo.pay_status) !== 1
+      let receiptInfo_Pagamento = unpaidFt ? '' : `
 Modos de Pagamento`;
-      let receiptInfo_Modos = `
+      let receiptInfo_Modos = unpaidFt ? '' : `
 Método       Moeda       Total
 --------------------------------
 ${that.data.pay_text}     AOA      ${that.data.total_money} KZ
