@@ -43,7 +43,7 @@
     </view>
   </view>
   <view class="btn">
-    <!-- 收银 / 按金额 / 抄表：支付前只收款，开票类型等关联催缴单出来后再定 -->
+    <!-- 收银 / 按金额 / 抄表：支付页只收款，开票到缴费记录详情 -->
     <block wx:if="{{fromBillPay || fromOtherAmount || fromMeterReadingFr}}">
       <view class="btn-item {{(is_return && !cashierBusy) ? '' : 'btn-return'}}" bindtap="{{(is_return && !cashierBusy) ? 'onAmountPaySubmit' : ''}}">
         <view>{{lang.confirmPayBtn || btnName.pay}}</view>

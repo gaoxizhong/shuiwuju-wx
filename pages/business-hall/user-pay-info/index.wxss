@@ -211,6 +211,27 @@
   color: #999;
 }
 
+.pay-invoice-actions {
+  padding: 20rpx 32rpx 8rpx;
+}
+.pay-invoice-actions__hint {
+  font-size: 24rpx;
+  color: rgba(69, 90, 100, 0.75);
+  line-height: 1.5;
+  margin-bottom: 16rpx;
+}
+.pay-invoice-actions__btn {
+  text-align: center;
+  font-size: 28rpx;
+  color: #fff;
+  background: #1989fa;
+  border-radius: 8rpx;
+  padding: 18rpx 20rpx;
+}
+.pay-invoice-actions__btn--disabled {
+  opacity: 0.45;
+}
+
 .agt-doc-panel {
   margin: 16rpx 24rpx 8rpx;
   padding: 20rpx 24rpx 8rpx;

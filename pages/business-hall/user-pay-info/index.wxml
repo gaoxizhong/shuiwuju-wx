@@ -46,10 +46,23 @@
           <view class="related-bills__row" wx:for="{{relatedBills}}" wx:key="up_id">
             <view>{{item.order_no || item.up_id}}</view>
             <view>{{item.price}}</view>
-            <view>{{item.ftNo || ''}}</view>
+            <view>{{item.ftNo || item.statusText || ''}}</view>
           </view>
           <view class="related-bills__empty" wx:if="{{!relatedBills.length}}">{{lang.noData || '—'}}</view>
         </block>
+      </view>
+      <view class="pay-invoice-actions" wx:if="{{invoiceHint || invoiceMode === 'FR' || invoiceMode === 'RG'}}">
+        <view class="pay-invoice-actions__hint">{{invoiceHint}}</view>
+        <view
+          class="pay-invoice-actions__btn {{invoiceBusy ? 'pay-invoice-actions__btn--disabled' : ''}}"
+          wx:if="{{invoiceMode === 'FR'}}"
+          bindtap="issuePayLogFr"
+        >{{lang.payLogIssueFr || lang.submitPrintFr}}</view>
+        <view
+          class="pay-invoice-actions__btn {{invoiceBusy ? 'pay-invoice-actions__btn--disabled' : ''}}"
+          wx:if="{{invoiceMode === 'RG'}}"
+          bindtap="issuePayLogRg"
+        >{{issuingFt ? (lang.payLogIssuingFt || lang.kjz_status) : (lang.payLogIssueRg || lang.submitPrintRg)}}</view>
       </view>
       <view class="agt-doc-panel">
         <view class="agt-doc-panel__title">{{lang.agtDocSection}}</view>

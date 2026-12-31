@@ -497,9 +497,9 @@ Factura Automatica`,
         })
         //获取用户待缴费金额接口 
         that.getArrearsMoneySum(that.data.wm_no);
-        // 收银 / 抄表缴费 / 其他金额：先看关联催缴单，再决定开 FR 或 RG
+        // 收银 / 抄表缴费 / 其他金额：支付只收款，开票到缴费记录详情处理
         if (that.data.fromBillPay || that.data.fromOtherAmount || that.data.fromMeterReadingFr) {
-          that.openPayDecidePopup(res)
+          that.goPayLogInvoiceDetail(res.data && res.data.data)
           return
         }
         if (isAgtFtSkipped(that.data.payDocType)) {
@@ -870,12 +870,50 @@ Factura Automatica`,
   payThenOpenCashierBills() {
     if (this.data.cashierBusy || this.data.pay_success) {
       if (this.data.pay_success) {
-        this.openPayDecidePopup()
+        this.goPayLogInvoiceDetail(this.data.user_PayFees_info)
       }
       return
     }
     this.setData({ cashierBusy: true })
     this.new_onConfirmPay()
+  },
+  goPayLogInvoiceDetail(payLog) {
+    const log = payLog || this.data.user_PayFees_info || {}
+    const item = Object.assign({}, log, {
+      id: log.id || this.data.pay_log_id,
+      wm_no: log.wm_no || this.data.wm_no,
+      wm_name: log.wm_name || this.data.wm_name,
+      total_money: log.total_money != null && log.total_money !== ''
+        ? log.total_money
+        : this.data.paid_total_money,
+      pay_time: log.pay_time || '',
+      pay_way: log.pay_way != null ? log.pay_way : this.data.pay_way,
+      invoice_code: log.invoice_code || this.data.invoice_code || '',
+    })
+    if (!item.id) {
+      wx.showToast({
+        title: (this.data.otherInvoices || lang.otherInvoices).noDemandNoteId,
+        icon: 'none',
+      })
+      return
+    }
+    const source = this.data.fromMeterReadingFr
+      ? 'search-person'
+      : (this.data.source || 'business-hall')
+    const ui = this.data.lang || lang.userWaterInfo
+    wx.showToast({
+      title: ui.paySuccessGoInvoice || '收款成功，请继续开票',
+      icon: 'none',
+      duration: 1500,
+    })
+    wx.redirectTo({
+      url: `/pages/business-hall/user-pay-info/index?item=${encodeURIComponent(JSON.stringify(item))}&source=${source}&fromPay=1`,
+      fail: () => {
+        wx.navigateTo({
+          url: `/pages/business-hall/user-pay-info/index?item=${encodeURIComponent(JSON.stringify(item))}&source=${source}&fromPay=1`,
+        })
+      },
+    })
   },
   mapCashierBills(list) {
     const rows = Array.isArray(list) ? list : []
@@ -926,7 +964,7 @@ Factura Automatica`,
     }
     if (this.data.fromBillPay) {
       if (this.data.pay_success) {
-        this.openPayDecidePopup()
+        this.goPayLogInvoiceDetail(this.data.user_PayFees_info)
         return
       }
       if (!this.validatePayForm()) {
@@ -940,7 +978,7 @@ Factura Automatica`,
       return
     }
     if (this.data.pay_success) {
-      this.openPayDecidePopup()
+      this.goPayLogInvoiceDetail(this.data.user_PayFees_info)
       return
     }
     if (this.data.fromMeterReadingFr) {
@@ -960,9 +998,7 @@ Factura Automatica`,
       payDocType: '',
       print_type: 'invoiceInfo',
     })
-    runAfterBluetoothGate(this, 'ftfr', () => {
-      this.new_onConfirmPay()
-    })
+    this.new_onConfirmPay()
   },
   billHasIssuedInvoice(bill) {
     const item = bill || {}
